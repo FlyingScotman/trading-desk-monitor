@@ -228,16 +228,32 @@ def test_the_exact_flash_says_its_residual(s2):
     assert flash and all(p.other_reason["code"] == reasons.FLASH_RESIDUAL and p.other_reason["detail"] for p in flash)
 
 
-def test_a_discount_curve_switch_is_named(s2):
+@pytest.fixture
+def curve_switch_pair(s2):
     ctx, _ = s2
     kbd = dataclasses.replace(shifted_prev(ctx, ctx.business_date - timedelta(days=1), kbd_only=True),
                               rates={**ctx.rates, "codes": ["curve_missing:ruonia_ois", "curve_unbuilt:key_rate_swap"]})
     (o,) = value(ctx, [(RZD, Q)])
-    o = _pair(kbd, ctx, prev_outcome(kbd, o), o)
-    r = o.pnl.other_reason
-    assert o.pnl.extra()["method"] == fallback.METHOD and o.pnl.other == o.pnl.total
-    assert r["code"] == reasons.DISCOUNT_CURVE_SWITCH and r["curves"] == ["RUB OFZ", "RUB RUONIA"]
-    assert r["curve"] == "RUB RUONIA" and r["date"] == "2026-10-14"
+    return kbd, ctx, prev_outcome(kbd, o), o
+
+
+def test_curve_switch_reprices_a_fixed_bond_at_its_yield(curve_switch_pair):
+    o = _pair(*curve_switch_pair)
+    assert o.pnl.extra()["method"] == fallback.YIELD_METHOD and abs(o.pnl.other) < 0.01
+    assert o.pnl.yield_move != 0.0 and o.pnl.explained == pytest.approx(o.pnl.total)
+    assert "RUB OFZ on 2026-10-14, RUB RUONIA on 2026-10-15" in o.pnl.note
+
+
+def test_curve_switch_records_both_curves_when_price_is_modelled(curve_switch_pair):
+    kbd, ctx, prev, cur = curve_switch_pair
+    cur.valuation = dataclasses.replace(cur.valuation, quality="model_price", price_basis=fallback.MODEL_BASIS)
+    pnl = _pair(kbd, ctx, prev, cur).pnl
+    assert pnl.method == fallback.METHOD and pnl.yield_move is None
+    assert pnl.other == pytest.approx(pnl.total)
+    reason = pnl.other_reason
+    assert reason["code"] == reasons.DISCOUNT_CURVE_SWITCH
+    assert reason["curves"] == ["RUB OFZ", "RUB RUONIA"]
+    assert reason["curve"] == "RUB RUONIA" and reason["date"] == "2026-10-14"
 
 
 def test_a_floater_on_a_date_without_ruonia_names_the_curve(s2, tmp_path):
@@ -265,7 +281,7 @@ def _ladder(ctx, o, reason, quality=None, prev_date=None):
     ("no_price", "model_price", reasons.PRICE_SOURCE_SWITCH, "model -> market")])
 def test_a_fallback_rung_says_its_rung_and_why(s2, reason, prev_q, code, detail):
     ctx, prev = s2
-    (e,) = value(ctx, [(RZD, Q)])
+    (e,) = value(ctx, [(KEY, Q)])  # projected coupons require curve attribution for a decomposition
     d0 = prev.kbd.trade_date
     o = _pair(prev, ctx, _ladder(ctx, e, reason, prev_q, d0), _ladder(ctx, e, reason))
     r = o.pnl.other_reason
@@ -279,8 +295,10 @@ def test_a_foreign_bond_without_a_curve_says_its_yield(two_dates):  # noqa: F811
     prev, cur = prepare(two_dates, DATE), prepare(two_dates, NEXT)
     po, co = value(prev, [(USD_BOND, Q)]), value(cur, [(USD_BOND, Q)])
     attach_pnl(prev, po, cur, co)
-    r = co[0].pnl.other_reason
-    assert (r["code"], r["ccy"]) == (reasons.YIELD_NO_CURVE, "USD")
+    pnl = co[0].pnl
+    assert pnl.other_reason == (reasons.other_reason(reasons.YIELD_RESIDUAL) if pnl.other else None)
+    assert "no_foreign_curve" in pnl.note
+    assert pnl.extra()["method"] == fallback.YIELD_METHOD and pnl.yield_move != 0.0
 
 
 @pytest.mark.parametrize("o, code", [
@@ -307,7 +325,8 @@ def test_an_fx_deal_by_core_says_its_rest():
 def test_every_code_has_a_label_and_an_unknown_one_is_refused():
     assert set(reasons.OTHER_REASON_TEXT) == {
         "no_curve_on_date", "discount_curve_switch", "core_refused", "no_terms", "fallback_price", "price_source_switch",
-        "yield_no_curve", "reported_value", "fx_core_rest", "rates_core_rest", "cds_core_rest", "flash_residual"}
+        "yield_no_curve", "yield_schedule_change", "yield_stale_price", "yield_residual", "reported_value", "fx_core_rest",
+        "rates_core_rest", "cds_core_rest", "flash_residual"}
     assert reasons.other_reason(reasons.CORE_REFUSED, "x", core_code="core_y", rung=None) == {
         "code": "core_refused", "detail": "x", "core_code": "core_y"}
     with pytest.raises(ValueError):

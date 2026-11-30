@@ -75,16 +75,16 @@ def test_split_fx_of_a_foreign_bond(ctx, prev):
     cur = approximate(ctx, o, Q, FallbackContext(ctx, history=[]))
     fx = ctx.market.fx("USD")
     mkt, cbr = fx["moex_19"], fx["cbr"]
-    p_v = dataclasses.replace(cur, valuation_date=PREV, dirty_rub=cur.dirty_rub * USD_PREV_MKT / mkt - 3.0)
+    p_v = dataclasses.replace(cur, valuation_date=PREV, dirty_rub=cur.dirty_rub * USD_PREV_MKT / mkt - 3.0,
+                              face_rub=cur.face_rub * USD_PREV_MKT / mkt)
     c = Outcome(o.secid, o.terms, o.quote, valuation=cur)
     attach_pnl(prev, [Outcome(o.secid, o.terms, o.quote, valuation=p_v)], ctx, [c])
     pnl = c.pnl
     delta = Q * p_v.dirty_rub / USD_PREV_MKT
     assert pnl.fx_gross == pytest.approx(delta * (mkt - USD_PREV_MKT))
     assert pnl.fx_gross_cbr == pytest.approx(delta * (cbr - USD_PREV))
-    # its carry at its yield (batch 1, item 5: ``fallback.yield_pnl``) is out of other too
-    assert pnl.carry > 0 and pnl.extra()["method"] == "desk-flash-yield-v1"
-    assert pnl.carry + pnl.other + pnl.fx_gross == pytest.approx(pnl.total) and pnl.explained == pytest.approx(pnl.total)
+    assert pnl.carry > 0 and pnl.extra()["method"] == "desk-flash-yield-v2"
+    assert pnl.yield_move != 0.0 and pnl.explained == pytest.approx(pnl.total)
     t = pnl.as_tdm()
     assert t["fx_gross"] == pnl.fx_gross and t["fx_gross_cbr"] == pnl.fx_gross_cbr and FX_METHOD in pnl.extra()["note"]
     assert "MOEX 19:00" in pnl.extra()["note"] and "at CBR" in pnl.extra()["note"]
@@ -95,7 +95,7 @@ def test_split_fx_of_a_foreign_bond(ctx, prev):
     attach_pnl(prev, [Outcome(rub.secid, rub.terms, rub.quote,
                               valuation=dataclasses.replace(v, valuation_date=PREV, dirty_rub=v.dirty_rub - 1))],
                ctx, [c2])
-    assert c2.pnl.fx_gross == 0.0 and c2.pnl.other == pytest.approx(c2.pnl.total)
+    assert c2.pnl.fx_gross == 0.0 and c2.pnl.explained == pytest.approx(c2.pnl.total)
 
 
 def _direct(ctx, prev, valid: date | str = DATE, prev_valid: date = PREV):

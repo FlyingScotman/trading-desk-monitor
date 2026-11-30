@@ -58,6 +58,7 @@ METHOD_TEXT = {
     "desk-flash-simple-v1": "флэш: изменение грязной цены, без разложения",
     "desk-flash-yield-v1": "флэш: кэрри по доходности бумаги, курсовая часть по PV D-1; нет кривой в валюте — "
                            "изменение доходности в «Прочем»",
+    "desk-flash-yield-v2": "флэш: кэрри и изменение цены по доходности без разложения на ставки и спред",
     "desk-fx-spot-v1": "по курсу: сумма × изменение курса",
     "desk-reported-v1": "по отчёту: разница отчётных стоимостей",
     "desk-fx-core-v1": "FX-сделка: изменение PV ядра, курсовая часть по FX-дельте",
@@ -73,6 +74,7 @@ REPORTED_METHOD = "desk-reported-v1"
 FX_METHOD = "desk-fx-spot-v1"
 EXACT_V1_METHOD = "desk-flash-exact-v1"
 """The exact flash on the KBD only, before the bonds' own curves (VALUATION_VERSION 4): stored rows of older runs."""
+LEGACY_YIELD_METHOD = "desk-flash-yield-v1"
 
 NO_CURVE_ON_DATE = "no_curve_on_date"
 DISCOUNT_CURVE_SWITCH = "discount_curve_switch"
@@ -81,6 +83,9 @@ NO_TERMS = "no_terms"
 FALLBACK_PRICE = "fallback_price"
 PRICE_SOURCE_SWITCH = "price_source_switch"
 YIELD_NO_CURVE = "yield_no_curve"
+YIELD_SCHEDULE_CHANGE = "yield_schedule_change"
+YIELD_STALE_PRICE = "yield_stale_price"
+YIELD_RESIDUAL = "yield_residual"
 REPORTED_VALUE = "reported_value"
 FX_CORE_REST = "fx_core_rest"
 RATES_CORE_REST = "rates_core_rest"
@@ -94,6 +99,9 @@ OTHER_REASON_TEXT = {
     FALLBACK_PRICE: "запасная оценка",
     PRICE_SOURCE_SWITCH: "смена источника цены: модель ↔ рынок",
     YIELD_NO_CURVE: "валютная бумага без кривой: изменение доходности",
+    YIELD_SCHEDULE_CHANGE: "изменился график потоков или выплаты",
+    YIELD_STALE_PRICE: "цена не обновлялась",
+    YIELD_RESIDUAL: "остаток переоценки по доходности",
     REPORTED_VALUE: "оценка по отчёту",
     FX_CORE_REST: "FX-сделка: прочие эффекты",
     RATES_CORE_REST: "своп или РЕПО: остаток после ставок",
@@ -115,6 +123,9 @@ the PnL of a row is (wholly or partly) in ``other`` or ``reported``; nothing is 
   on core the exact steps, but the spread step, model Z against market Z, is price discovery and stays in ``other``;
 - ``yield_no_curve``: a foreign bond without a curve in its currency: its carry at its yield, the yield move in
   ``other`` (``desk-flash-yield-v1``);
+- ``yield_schedule_change``: the end price on the new schedule or the actual payments differ from the old schedule;
+- ``yield_stale_price``: the end quote is stale; reprice at the previous yield and keep the residual in ``other``;
+- ``yield_residual``: residual of the yield steps on unchanged flows, including solver and arithmetic precision;
 - ``reported_value``: the difference of the reported values (``desk-reported-v1``, trades of the day inside);
 - ``fx_core_rest``: an FX deal valued by core: what is not its FX delta (rates, points, time; ``desk-fx-core-v1``);
 - ``rates_core_rest``: a swap or REPO valued by core on both dates, whose PnL is split into carry, rolldown and rates
@@ -178,8 +189,8 @@ def assumption_text(a: dict[str, Any] | None) -> str | None:
 
 DISCOUNT_CURVE_CHANGED = "discount_curve_changed"
 """``pnl.flash.explain``'s refusal of a bond discounted on another curve on D-1 than on D (detail ``"<D-1> -> <D>"``,
-the published curves): ``orchestrator.attach_pnl`` gives such a bond the simple PnL (``discount_curve_switch``) before
-the exact steps, so the code stays in the stored rows of the runs before it."""
+the published curves). ``orchestrator.attach_pnl`` handles the curve switch before attempting the exact steps. The
+refusal code also occurs in stored rows of earlier runs."""
 PROXY_CURVE, PROXIED_CURVE = "RUB OFZ", "RUB RUONIA"
 """The curve a RUB bond is discounted on in a run without the RUONIA OIS curve (the KBD, ``valuation.bonds
 .discount_curve``) and the curve it stands in for (TDM#31)."""

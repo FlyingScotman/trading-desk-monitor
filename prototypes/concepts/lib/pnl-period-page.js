@@ -393,7 +393,7 @@
       segInto($('mlSeg'), [['explain', 'Explain'], ['attr', 'Атрибуция']], st.mlens, v => { st.mlens = v; st.msort = null; st.cell = null; renderScreen(); });
       if (st.mlens === 'explain') segInto($('mcSeg'), [['net', 'Кэрри нетто'], ['split', 'Брутто + фонд.'], ['comp', 'Компоненты']], st.mcarry, v => { st.mcarry = v; st.msort = null; st.cell = null; renderScreen(); });
       $('mheat').onchange = e => { st.heat = e.target.checked; renderScreen(); };
-      const defs = P.visibleRows(P.componentRows(st.mlens, { carry: st.mcarry, split: prep.split, keys: prep.keys, curves: prep.curves }), prep.summary)
+      const defs = P.visibleRows(P.componentRows(st.mlens, { carry: st.mcarry, split: prep.split, keys: prep.keys, curves: prep.curves }), prep.summary, prep.days.concat(prep.positions))
         .concat([{ k: 'total', l: 'Итог', d: 'Сумма компонент позиции за период', v: a => (a ? a.total : null) }]);
       const groups = P.matrix(prep.positions, st.mgroup, defs, labels());
       $('mexp').onclick = () => { st.collapsed.clear(); renderScreen(); };

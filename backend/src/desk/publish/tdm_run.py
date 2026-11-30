@@ -879,12 +879,13 @@ def run_content(ctx: EodContext, positions: list[tuple[str, str, Outcome]], prev
         if xs := [x for x in direct if x.method == method]:
             log.append(("INFO", f"PnL {flag} ({method}) у {len(xs)} поз.: {sum(x.total for x in xs):,.0f} ₽"))
     with_pnl = [o.pnl for _, _, o in positions if o.pnl and not isinstance(o.pnl, DirectPnl)]
-    simple = [x for x in with_pnl if isinstance(x, SimplePnl)]
+    simple = [x for x in with_pnl if isinstance(x, SimplePnl) and x.yield_move is None]
     if simple:
         log.append(("WARN", (f"флэш-PnL без разложения ({SIMPLE_METHOD}: q x Δdirty + выплаты, всё в other) "
                              f"у {len(simple)} поз.: {sum(x.total for x in simple):,.0f} ₽")))
     if with_pnl:
-        tot = {k: sum(getattr(x, k) for x in with_pnl) for k in ("carry", "rolldown", "rates", "spread", "other", "fx_gross")}
+        keys = ("carry", "rolldown", "rates", "spread", "yield_move", "other", "fx_gross")
+        tot = {k: sum(v) for k in keys if (v := [getattr(x, k) for x in with_pnl if getattr(x, k) is not None])}
         worst = max(abs(x.identity_error) for x in with_pnl)
         log.append(("INFO", f"флэш-PnL {with_pnl[0].prev_date} -> {with_pnl[0].as_of} ({METHOD}), "
                     f"позиций {len(with_pnl)} (без разложения {len(simple)}): "

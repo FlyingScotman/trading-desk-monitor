@@ -45,7 +45,7 @@ POSITION = {"id", "book", "assetClass", "segment", "instrType", "name", "isin", 
             "notValued",
             # a bond's
             "instrumentId", "accrued", "couponFreq", "yieldDate", "spreadCurve", "zKbdBp", "zRuoniaBp"}
-PNL = {"available", "reasonText", "carry", "rolldown", "rates", "convexity", "spread", "fx", "fxPartial", "funding", "newTrades",
+PNL = {"available", "reasonText", "carry", "rolldown", "rates", "convexity", "spread", "yieldMove", "fx", "fxPartial", "funding", "newTrades",
        "other", "reported", "explained", "method", "methodText", "assumption"}
 PNL_SPLIT = {"carryCoupon", "carryPull"}
 

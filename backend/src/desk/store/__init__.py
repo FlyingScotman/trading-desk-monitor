@@ -761,7 +761,7 @@ def late_reference(con: psycopg.Connection, known_at: datetime | None,
 
 # --- runs ----------------------------------------------------------------------------------------------
 
-PNL_COMPONENTS = ("carry", "rolldown", "rates", "spread", "fx_gross", "fx_funding", "funding", "convexity",
+PNL_COMPONENTS = ("carry", "rolldown", "rates", "spread", "yield_move", "fx_gross", "fx_funding", "funding", "convexity",
                   "new_trades", "other")
 """The PnL components of a run position (``run_position.pnl``), in the order the explained PnL sums them; the run
 totals per book (``publish.desk_run``) add ``total`` (TDM#568: one list, so that a book's components sum to its total)."""

@@ -2960,6 +2960,8 @@ export interface components {
             rates: number | null;
             /** Spread */
             spread: number | null;
+            /** Yield Move */
+            yield_move?: number | null;
             /** Fx Gross */
             fx_gross: number | null;
             /** Fx Funding */

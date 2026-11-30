@@ -12,6 +12,7 @@
     { key: 'funding', label: 'Фондирование', color: 'pnl:funding', d: 'Только записанное в PnL позиций; фондирование уровня книги не входит.' },
     { key: 'rates', label: 'Ставки', color: 'pnl:rates', d: 'Точная переоценка на сдвиге кривых; нелинейность внутри. По облигациям с линейной оценкой — «Ставки (линейно)» + «Выпуклость (ставки)». У рублёвых свопов и РЕПО «Ставки» — линейная оценка (вчерашний DV01 × сдвиг кривой), точной переоценки нет; остаток — в «Необъяснённом / прочем».' },
     { key: 'spread', label: 'Кредитный спред', color: 'pnl:spread', d: 'Сохранённый эффект изменения спреда.' },
+    { key: 'yield_move', label: 'Доходность (без кривой)', color: 'pnl:yield_move', d: 'Изменение доходности (без разложения на ставки и спред).' },
     { key: 'convexity', label: 'Выпуклость метода', color: 'pnl:rates', shade: 0.5, d: 'Отдельная выпуклость метода; во flash 0 (полная переоценка), поэтому при нуле не показывается: нелинейность ставок — «Выпуклость (ставки)».' },
     // FX only net (owner, 28.10.2026): the API keeps fx_gross and fx_funding apart, the page shows their sum
     { key: 'fx', label: 'FX (нетто ОВП)', color: 'pnl:fx', parts: ['fx_gross', 'fx_funding'], d: 'Переоценка валютного актива и валютного пассива вместе — нетто открытой валютной позиции.' },
@@ -24,7 +25,7 @@
     carryNet: { label: 'Кэрри нетто', color: 'pnl:carry', d: 'Кэрри + roll-down + фондирование.' },
     carryGross: { label: 'Кэрри брутто', color: 'pnl:carry', d: 'Кэрри + roll-down, до фондирования.' },
     carryBase: { label: 'Кэрри без roll-down', color: 'pnl:carry', d: 'Кэрри + фондирование.' },
-    price: { label: 'Цена (чистая)', color: 'pal:9', d: 'Итог − купон − FX нетто − фондирование − сделки. Внутри — ставки, спред, roll-down, амортизация и необъяснённое.' },
+    price: { label: 'Цена (чистая)', color: 'pal:9', d: 'Итог − купон − FX нетто − фондирование − сделки. Внутри — ставки, спред, доходность, roll-down, амортизация и необъяснённое.' },
     // rates of bonds with pnl.extra.rates_linear (API rates_linear, rates_exact_lin; foreign bonds too, at the D rate: TDM#418)
     ratesLin: { label: 'Ставки (линейно)', color: 'pnl:rates', d: 'Линейная оценка ставок (Σ DV01 × сдвиг кривой, pnl.extra.rates_linear) — по облигациям, где она сохранена; у валютных — в рублях по курсу D, как точная.' },
     ratesCvx: { label: 'Выпуклость (ставки)', color: 'pnl:rates', shade: 0.5, d: 'Точная переоценка ставок минус линейная оценка у тех же записей: выпуклость и нелинейность по сдвигу кривой.' },
@@ -33,8 +34,8 @@
     total: { label: 'Итог', color: '--fg-2', d: 'Сумма сохранённых компонент (net-конвенция).' },
   };
   // Explain order; carry is replaced by the chosen carry view, carry_coupon / carry_pull belong to «Компоненты» and attribution.
-  const EXPLAIN = ['rates', 'spread', 'convexity', 'fx', 'new_trades', 'other', 'reported'];
-  const OPTIONAL = new Set(['reported']);  // method-specific: hidden when the selection has none
+  const EXPLAIN = ['rates', 'spread', 'yield_move', 'convexity', 'fx', 'new_trades', 'other', 'reported'];
+  const OPTIONAL = new Set(['reported', 'yield_move']);  // method-specific: hidden when the selection has none
   const HIDE_ZERO = new Set(['convexity']);  // flash: 0 by design (full repricing) — hidden while it is 0
   const MODES = [['explain', 'Explain'], ['curves', 'Explain по кривым'], ['attr', 'Атрибуция'], ['type', 'Типы'], ['book', 'Книги'], ['ccy', 'Валюты'], ['pos', 'Позиции']];
   const BT_MODES = MODES.slice(0, 6).concat([['rating', 'Рейтинг'], ['pos', 'Позиции']]);
@@ -288,8 +289,14 @@
   }
   // drop what has nothing to say for this selection: the gap within 1000 RUB, method-specific rows without values, rows
   // that are 0 by construction (method convexity of flash, carry without the split when every row has it)
-  const visibleRows = (defs, summary) => defs.filter(d => (d.k === 'gap' ? Math.abs(d.v(summary) || 0) > 1e3
-    : d.hideZero || HIDE_ZERO.has(d.k) ? Math.abs(d.v(summary) || 0) >= 0.5 : !(OPTIONAL.has(d.k) && d.v(summary) == null)));
+  const visibleRows = (defs, summary, observations = []) => defs.filter(d => {
+    const v = d.v(summary);
+    if (d.k === 'gap') return Math.abs(v || 0) > 1e3;
+    if (d.hideZero || HIDE_ZERO.has(d.k)) return Math.abs(v || 0) >= 0.5;
+    if (!OPTIONAL.has(d.k)) return true;
+    if (d.k === 'yield_move') return !!v || observations.some(a => !!d.v(a));
+    return v != null;
+  });
 
   // groups of positions; the label of a type and of a curve comes from the page (labels: {kind(p), curve(id)})
   const GROUPS = {
@@ -318,7 +325,7 @@
   function rowsFor(mode, prep, opt) {
     opt = opt || {};
     if (COMPONENT_MODES.includes(mode)) {
-      const defs = visibleRows(componentRows(mode, { carry: CARRY_MODES.includes(mode) ? opt.carry : null, split: prep.split, keys: prep.keys, curves: prep.curves, prep }), prep.summary);
+      const defs = visibleRows(componentRows(mode, { carry: CARRY_MODES.includes(mode) ? opt.carry : null, split: prep.split, keys: prep.keys, curves: prep.curves, prep }), prep.summary, prep.days.concat(prep.positions));
       return defs.map(d => Object.assign(d, { daily: true, total: d.v(prep.summary), buckets: prep.bucketAggs.map(a => (a ? d.v(a) : null)) }));
     }
     const g = GROUPS[mode];
@@ -562,9 +569,12 @@
   // columns of E's day table: the source keys with a value on some day (FX net as one); the carry split per day —
   // coupon and pull of the days with it, the carry of the days without it apart; «Необъяснённое» always
   function dayColumns(days) {
-    const has = k => days.some(d => { const v = srcVal(d, k); return v != null && Math.abs(v) >= 0.5; });
+    const has = k => days.some(d => {
+      const amount = Math.abs(srcVal(d, k) || 0);
+      return k === 'yield_move' ? amount > 0 : amount >= 0.5;
+    });
     const split = anySplit(sumAggs(days));
-    const keys = (split ? ['carry_coupon', 'carry_pull', 'carry_nosplit'] : ['carry']).concat(['rolldown', 'funding', 'rates', 'spread', 'convexity', 'fx', 'new_trades']).filter(has);
+    const keys = (split ? ['carry_coupon', 'carry_pull', 'carry_nosplit'] : ['carry']).concat(['rolldown', 'funding', 'rates', 'spread', 'yield_move', 'convexity', 'fx', 'new_trades']).filter(has);
     keys.push('other');
     if (has('reported')) keys.push('reported');
     return keys;
@@ -574,7 +584,7 @@
   function dayRow(d) {
     const i = d.inputs || {};
     return { date: d.date, prevDate: d.prevDate, cal: d.prevDate ? dayDiff(d.prevDate, d.date) : null, src: i.source || null, reportFrom: d.reportFrom || null,
-      cleanPrev: num(i.cleanPrev) ? i.cleanPrev : null, clean: num(i.clean) ? i.clean : null, dy: dDiff(i.ytmPrev, i.ytm, 100), dz: dDiff(i.zPrev, i.z, 1),
+      cleanPrev: num(i.cleanPrev) ? i.cleanPrev : null, clean: num(i.clean) ? i.clean : null, dy: d.yieldInputs?.dy_bp ?? dDiff(i.ytmPrev, i.ytm, 100), dz: dDiff(i.zPrev, i.z, 1),
       dv01: num(i.dv01) ? i.dv01 : null, quantity: num(i.quantity) ? i.quantity : null, quantityPrev: num(i.quantityPrev) ? i.quantityPrev : null,
       total: num(d.total) ? d.total : null, ratesLinear: num(d.ratesLinear) ? d.ratesLinear : null, gap: num(d.grossCheck) ? d.grossCheck : null,
       events: d.events || [], noPnl: d.noPnl || null, day: d };
@@ -720,7 +730,7 @@
     mixed: 'У позиции за период методы разных групп (например, точный flash в одни дни и простой PnL в другие): по записям её необъяснённое делит экран F.',
     exact: 'Точный flash (пересчёт ядром): остаток, который позиция D−1 не объясняет на рынке D — сменилось расписание, цена и НКД расходятся.',
     simple: 'desk-flash-simple-v1: бумага не оценена ядром на обе даты (запасная оценка, смена кривой дисконтирования) — весь PnL q × Δ грязной цены, без разложения.',
-    yield: 'desk-flash-yield-v1: кэрри по доходности бумаги; изменение доходности без кривой в валюте — в «Прочем».',
+    yield: 'Разложение по доходности. В старых прогонах (desk-flash-yield-v1) движение доходности оставалось в «Прочем».',
     reported: 'desk-reported-v1: разница отчётных стоимостей, сделки могут быть внутри.',
     fx: 'FX-сделки: прочие эффекты ставок, пунктов и времени.',
     rates: 'desk-rates-core-v1: своп, CDS или РЕПО ядром — остаток после кэрри, сдвига кривой и ставок по риску D−1.',
@@ -731,14 +741,17 @@
   const REASON_LABEL = {
     no_curve_on_date: 'нет кривой на дату', discount_curve_switch: 'смена кривой дисконтирования', core_refused: 'ядро отказало',
     no_terms: 'нет условий бумаги или сделки', fallback_price: 'запасная оценка', price_source_switch: 'смена источника цены: модель ↔ рынок',
-    yield_no_curve: 'валютная бумага без кривой: изменение доходности', reported_value: 'оценка по отчёту', fx_core_rest: 'FX-сделка: прочие эффекты',
+    yield_no_curve: 'валютная бумага без кривой: изменение доходности', yield_schedule_change: 'изменился график потоков или выплаты',
+    yield_stale_price: 'цена не обновлялась', yield_residual: 'остаток переоценки по доходности',
+    reported_value: 'оценка по отчёту', fx_core_rest: 'FX-сделка: прочие эффекты',
     rates_core_rest: 'своп или РЕПО: остаток после ставок', cds_core_rest: 'CDS: остаток после переоценки',
     flash_residual: 'остаток точного flash', unrecorded: 'причина не записана (прогон до версии 23)', mixed: 'позиции с несколькими причинами',
   };
   const REASON_ORDER = ['no_curve_on_date', 'discount_curve_switch', 'core_refused', 'no_terms', 'fallback_price', 'price_source_switch',
-    'yield_no_curve', 'reported_value', 'fx_core_rest', 'rates_core_rest', 'cds_core_rest', 'flash_residual', 'unrecorded', 'mixed'];
+    'yield_no_curve', 'yield_schedule_change', 'yield_stale_price', 'yield_residual', 'reported_value', 'fx_core_rest', 'rates_core_rest', 'cds_core_rest', 'flash_residual', 'unrecorded', 'mixed'];
   const REASON_COLOR = { no_curve_on_date: 'pal:3', discount_curve_switch: 'pal:2', core_refused: 'pal:12', no_terms: 'pal:4', fallback_price: 'pal:6',
     price_source_switch: 'pal:1', yield_no_curve: 'pal:8', reported_value: 'pal:10', fx_core_rest: 'pnl:fx', rates_core_rest: 'pal:11',
+    yield_schedule_change: 'pnl:yield_move', yield_stale_price: 'pal:9', yield_residual: 'pnl:other',
     cds_core_rest: 'pal:7', flash_residual: 'pnl:other', unrecorded: '--fg-3', mixed: '--fg-2' };
   const REASON_TIP = {
     no_curve_on_date: 'Ядро не оценило бумагу: на дату нет нужной кривой (флоатер в день без RUONIA OIS). Бумага на запасной ступени, PnL без разложения.',
@@ -748,6 +761,9 @@
     fallback_price: 'Запасная оценка без ядра (нет цены, условия, которые ядро не берёт): PnL q × Δ грязной цены, без разложения.',
     price_source_switch: 'Модельная цена на одну дату и рыночная на другую: шаг спреда между моделью и рынком — открытие цены, а не движение рынка.',
     yield_no_curve: 'Валютная бумага без кривой в валюте: кэрри по доходности, изменение доходности — в «Прочем», вклада ставок нет. Кривые USD и EUR берутся, только когда включён переключатель «Прокси-кривые USD/EUR в риске»: Настройки → «Допущения расчёта» → карточка «Кривые и курсы» (по умолчанию выключен). Он действует со следующего прогона: прошлые даты не пересчитываются до ближайшего подъёма версии расчёта. С ним у USD/EUR появится DV01 по кривым, которые не OIS. У CNY кривая — кросс-валютная, когда она есть на дату.',
+    yield_schedule_change: 'Остаток переоценки по доходности: изменились будущие потоки, выплаты за день или конвенция доходности.',
+    yield_stale_price: 'Чистая цена протянута. Кэрри посчитан по доходности D−1, разница с оценкой дня остаётся в «Прочем».',
+    yield_residual: 'Остаток переоценки по доходности при неизменных потоках и выплатах, в том числе погрешность расчёта.',
     reported_value: 'Разница отчётных стоимостей; сделки дня могут быть внутри.',
     fx_core_rest: 'FX-сделка ядром: всё, что не объясняет FX-дельта (ставки, пункты, время).',
     rates_core_rest: 'Своп или РЕПО ядром: что не объясняют кэрри, сдвиг кривой и ставки (вторые производные, фиксинг дня против форварда).',
@@ -780,7 +796,7 @@
   // A · the unexplained bar by reason, then by method group (TDM#436, TDM#442 on A): the method → group map and the
   // labels of /checks (pnl_checks.METHOD_GROUP, UNEXPL_GROUPS; tested against the backend); any other code or none — «other»
   const METHOD_GROUP = { 'desk-flash-exact-v1': 'exact', 'desk-flash-exact-v2': 'exact', 'desk-flash-exact-fx-v1': 'exact', 'desk-flash-simple-v1': 'simple',
-    'desk-flash-yield-v1': 'yield', 'desk-reported-v1': 'reported', 'desk-fx-spot-v1': 'fx', 'desk-fx-core-v1': 'fx',
+    'desk-flash-yield-v1': 'yield', 'desk-flash-yield-v2': 'yield', 'desk-reported-v1': 'reported', 'desk-fx-spot-v1': 'fx', 'desk-fx-core-v1': 'fx',
     'desk-fx-future-v1': 'fx', 'desk-rates-core-v1': 'rates' };
   const UNEXPL_LABEL = { exact: 'остаток точного flash', simple: 'без разложения: нет потоков ядра', yield: 'по доходности', reported: 'по отчёту',
     fx: 'FX-сделки: прочие эффекты', rates: 'свопы, CDS и РЕПО: остаток после ставок', other: 'другой метод или не указан', mixed: 'позиции с несколькими методами' };

@@ -7,8 +7,8 @@ the floaters need, built once per date), and the settlement calendar. ``value`` 
 request: a valuation or a rejection with its reason; ``horizon`` carries the same requests to a later date through
 core ``horizon_portfolio`` (the forward carry, ``scenario.carry``). ``attach_pnl`` adds the day-over-day flash
 PnL against the valuations of the previous date (``desk.pnl.flash``; a foreign bond core values on its own curve is
-explained in its currency with the rate move in ``fx_gross``, one on the fallback ladder gets its carry at its yield,
-``valuation.fallback.yield_pnl``, and its FX revaluation in ``fx_gross``, ``desk.pnl.direct.split_fx``). RUB bonds are discounted on RUONIA OIS (``valuation.bonds.discount_curve``;
+explained in its currency with the rate move in ``fx_gross``; without curve attribution a bond with full fixed flows
+and market prices gets carry and a yield move, ``valuation.fallback.yield_pnl``). RUB bonds are discounted on RUONIA OIS (``valuation.bonds.discount_curve``;
 the KBD, flagged, on a date whose market has no RUONIA curve).
 """
 
@@ -613,10 +613,9 @@ def with_cbr(pnl: FlashPnl, prev: EodContext, ctx: EodContext) -> FlashPnl:
 
 def attach_pnl(prev: EodContext, prev_outcomes: list[Outcome], ctx: EodContext, outcomes: list[Outcome]) -> None:
     """Set ``pnl`` or ``no_pnl`` on every outcome of ``ctx`` priced today. Both lists are in request order. A bond valued
-    by core on both dates (``fallback.by_core``: exact, or a rung at its price) takes the exact flash steps (a rung keeps
-    the simple PnL when they refuse, ``EXACT_REFUSALS``); one on a
-    fallback rung off core on either date, or discounted on another curve on each, the simple PnL; each with why its PnL
-    is (partly) in ``other`` (``pnl.extra.other_reason``, ``ladder_reason``, ``curve_switch``; ``pnl.flash``)."""
+    by core on both dates (``fallback.by_core``) takes the exact flash steps on the same curve. The ladder, a change of
+    curve or ``EXACT_REFUSALS`` allow attribution at the bond's own yield when both prices and fixed schedules support it.
+    The reasons of residuals and simple PnL are recorded in ``pnl.extra.other_reason``."""
     if len(prev_outcomes) != len(outcomes):
         raise ValueError("previous and current requests differ")
     curves = FlashCurves.from_contexts(prev, ctx)
@@ -647,38 +646,32 @@ def attach_pnl(prev: EodContext, prev_outcomes: list[Outcome], ctx: EodContext, 
                     raise why
                 o.pnl, o.no_pnl = _assumed(prev, pv_, ctx, ov_, o, a, why)
                 continue
-            # no cashflows to reprice: the dirty price move (a foreign bond's carry at its yield, ``yield_pnl``); a
-            # rung core valued at its price on both dates has them (TDM#383, TDM#441)
-            if (ov.quality in RUNGS or pv.quality in RUNGS) and not (by_core(pv) and by_core(ov)):
-                assert o.terms is not None
-                pnl = yield_pnl(pv, ov, o.terms, prev, ctx)
-                o.pnl = split_fx(pnl if pnl.other_reason else replace(pnl, other_reason=ladder_reason(prev, p, ctx, o)),
-                                 prev, ctx, o.terms)
-                continue
-            if pv.discount_curve_id != ov.discount_curve_id:  # a KBD (or foreign) fallback on one date
-                assert o.terms is not None
-                o.pnl = split_fx(replace(simple_pnl(pv, ov, o.terms, ctx), note=(
-                    f"simple PnL: discounted on {pv.spread_curve} on {prev.business_date}, on "
-                    f"{ov.spread_curve} on {ctx.business_date}: the spreads are to different curves, "
-                    "q x (dirty D - dirty D-1) + received, all in other"), other_reason=curve_switch(prev, pv, ctx, ov)),
-                                 prev, ctx, o.terms)
-                continue
-            # a foreign bond (core 0.34) in its currency on its own curve, the rate move in fx_gross; a model price on
-            # one date: its spread step is price discovery, in other (TDM#441)
-            try:
-                o.pnl = with_cbr(price_discovery(explain(pv, ov, curves, cache), pv, ov), prev, ctx)
-            except NoPnl as e:
-                # a rung core valued on both dates had the simple PnL before the exact steps (TDM#441): when they
-                # refuse, it keeps it, with why in other_reason
-                if e.reason not in EXACT_REFUSALS or not (ov.quality in RUNGS or pv.quality in RUNGS):
-                    raise
-                assert o.terms is not None
-                why = f"exact flash refused: {e.reason}{': ' + e.detail if e.detail else ''}"
-                pnl, lr = yield_pnl(pv, ov, o.terms, prev, ctx), ladder_reason(prev, p, ctx, o)
-                reason = pnl.other_reason or (lr if lr["code"] == PRICE_SOURCE_SWITCH else other_reason(
-                    CORE_REFUSED, why, core_code=e.reason, rung=ov.quality if ov.quality in RUNGS else pv.quality,
-                    date=ov.valuation_date.isoformat()))
-                o.pnl = split_fx(replace(pnl, note=f"{pnl.note}; {why}", other_reason=reason), prev, ctx, o.terms)
+            rung = ov.quality if ov.quality in RUNGS else pv.quality if pv.quality in RUNGS else None
+            refusal = None
+            if rung is not None and not (by_core(pv) and by_core(ov)):
+                reason = ladder_reason(prev, p, ctx, o)
+            elif pv.discount_curve_id != ov.discount_curve_id:
+                reason = curve_switch(prev, pv, ctx, ov)
+            else:
+                try:
+                    o.pnl = with_cbr(price_discovery(explain(pv, ov, curves, cache), pv, ov), prev, ctx)
+                    continue
+                except NoPnl as e:
+                    if e.reason not in EXACT_REFUSALS:
+                        raise
+                    refusal = e
+                    why = f"exact flash refused: {e.reason}{': ' + e.detail if e.detail else ''}"
+                    lr = ladder_reason(prev, p, ctx, o)
+                    reason = lr if lr["code"] == PRICE_SOURCE_SWITCH else other_reason(
+                        CORE_REFUSED, why, core_code=e.reason, rung=rung, date=ov.valuation_date.isoformat())
+            assert o.terms is not None
+            pnl = (yield_pnl(pv, ov, o.terms, prev, ctx, prev_terms=p.terms) if p.terms is not None
+                   else simple_pnl(pv, ov, o.terms, ctx))
+            if pnl.yield_move is None and refusal is not None and rung is None:
+                raise refusal  # preserve the assumptions of the exact path when neither attribution is available
+            o.pnl = split_fx(replace(pnl, note=f"{pnl.note}; {reason['detail']}",
+                                     other_reason=pnl.other_reason if pnl.yield_move is not None else reason),
+                             prev, ctx, o.terms)
         except NoPnl as e:
             o.pnl, o.no_pnl = _refused(prev, pv, ctx, ov, o, e)
 

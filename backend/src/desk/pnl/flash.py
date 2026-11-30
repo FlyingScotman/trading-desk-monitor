@@ -438,6 +438,8 @@ class FlashPnl:
     """Each trade of the day in the position with its PnL (``pnl.new_trades.trade_pnl``): ``extra["trades"]``."""
     assumption: dict[str, Any] | None = field(default=None, compare=False)
     """A PnL on an assumption instead of a missing one (``pnl.reasons.assumption``, TDM#576): ``extra["assumption"]``."""
+    yield_move: float | None = None
+    """Repricing at the changed yield when the curve attribution is unavailable."""
 
     @property
     def carry_pull(self) -> float | None:
@@ -449,11 +451,13 @@ class FlashPnl:
 
     @property
     def explained(self) -> float:
-        return self.carry + self.rolldown + self.rates + self.spread + self.other + self.fx_gross
+        return (self.carry + self.rolldown + self.rates + self.spread + (self.yield_move or 0.0)
+                + self.other + self.fx_gross + self.new_trades)
 
     def as_tdm(self) -> dict[str, float]:
         """The ``pnl`` dict of a ``tdm`` position (writer PNL_COLS)."""
         return {"carry": self.carry, "rolldown": self.rolldown, "rates": self.rates, "spread": self.spread,
+                **({"yield_move": self.yield_move} if self.yield_move is not None else {}),
                 "convexity": 0.0, "other": self.other, "fx_gross": self.fx_gross, "fx_funding": self.fx_funding,
                 "new_trades": self.new_trades, **({"fx_gross_cbr": self.fx_gross_cbr} if self.fx_gross_cbr is not None else {}),
                 **({"fx_funding_cbr": self.fx_funding_cbr} if self.fx_funding_cbr is not None else {})}
@@ -658,8 +662,7 @@ def price_discovery(pnl: FlashPnl, prev: BondValuation, cur: BondValuation) -> F
 def explain(prev: BondValuation, cur: BondValuation, curves: FlashCurves,
             cache: ShockedCurveCache | None = None) -> FlashPnl:
     """Flash PnL from ``prev`` (valued on ``curves.prev_curves``) to ``cur`` (on ``curves.cur_curves``), both
-    discounted on the same curve (``discount_curve_id``; ``orchestrator.attach_pnl`` gives a change of curve the
-    simple PnL)."""
+    discounted on the same curve (``discount_curve_id``). ``orchestrator.attach_pnl`` handles a change of curve."""
     if prev.secid != cur.secid:
         raise ValueError(f"{prev.secid} vs {cur.secid}")
     if abs(prev.quantity - cur.quantity) > 1e-9:

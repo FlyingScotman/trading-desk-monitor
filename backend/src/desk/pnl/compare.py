@@ -53,7 +53,7 @@ from ..orchestrator import EodContext, Outcome
 from ..valuation.bonds import SPREAD_CONVENTION, FloaterModel, Rejected, discount_curve, fixed_schedule
 from .flash import FlashCurves, NoPnl
 
-COMPONENTS = ("carry", "rolldown", "rates", "spread", "other")
+COMPONENTS = ("carry", "rolldown", "rates", "spread", "yield_move", "other")
 
 
 @dataclass(frozen=True)
@@ -64,7 +64,7 @@ class Row:
     identity_total: float
     """q * (dirty_D - dirty_D-1) + received, from the two published valuations."""
     flash: dict[str, float] | None
-    """carry, rolldown, rates, spread, other (RUB, position)."""
+    """carry, rolldown, rates, spread, yield_move, other (RUB, position)."""
     core: dict[str, float] | None
     """carry, rolldown, rates, spread, other (= core residual), total (RUB, position)."""
     z: tuple[float, float, float, float] | None = None
@@ -106,7 +106,7 @@ def compare(prev_ctx: EodContext, prev_outcomes: list[Outcome], ctx: EodContext,
         q, f = pv.quantity, o.pnl
         recv = q * sum(cf.amount for cf in pv.cashflows if pv.valuation_date < cf.payment_date <= v.valuation_date)
         total = q * (v.dirty_rub - pv.dirty_rub) + recv
-        flash = None if f is None else {c: getattr(f, c) for c in COMPONENTS}
+        flash = None if f is None else {c: getattr(f, c, None) or 0.0 for c in COMPONENTS}
         # shortcut: the call -> confirmed put mapping is untested (no call horizon in the fixture or the
         # dev books; core rejects a call without reset terms); test it once a priced call bond exists
         offer = s.offer if pv.horizon_kind != "maturity" else None
@@ -132,7 +132,7 @@ def compare(prev_ctx: EodContext, prev_outcomes: list[Outcome], ctx: EodContext,
             rows.append(Row(o.secid, q, recv, total, flash, None, reason=f"core: {e}"))
             continue
         core = {"carry": q * x.carry_rub, "rolldown": q * x.rolldown_rub, "rates": q * x.rates_rub,
-                "spread": q * x.spread_rub, "other": q * x.residual_rub, "total": q * x.total_rub}
+                "spread": q * x.spread_rub, "yield_move": 0.0, "other": q * x.residual_rub, "total": q * x.total_rub}
         z = None if f is None else (f.z0_bp, f.z1_bp, x.horizon.spread_bp, x.end_spread_bp)
         rows.append(Row(o.secid, q, recv, total, flash, core, z,
                         reason="" if f else f"flash: {o.no_pnl.reason if o.no_pnl else 'no pnl'}"))
