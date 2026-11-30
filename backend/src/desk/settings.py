@@ -64,11 +64,8 @@ checkout keeps its old names ``.devdata/inbox`` and ``.devdata/desk_pg``.
 * ``DESK_INTRADAY_RERUN_MIN_S``  (300; 0: no pause) the intraday step makes today's run again for «private inputs changed»
                            (a new file of the day's trades or terms) at most this often after the last run of the cut, whoever
                            made it; the other reasons (a new cut, other positions, a late report) run at once (TDM#732)
-* ``DESK_PROXY_CURVES_FOR_RISK``  (off) the hub's government par-yield proxies of contract 1.3 (``usd_ust_par``,
-                           ``eur_aaa_par``, ``eur_bund_par``: UST par, ECB AAA, Bund, **not OIS**) become the points
-                           and the day's move of the run's USD / EUR curves, so the rates PnL and the scenario shifts
-                           of USD/EUR risk use them. Off: they are shown on the market pages as proxies only and the
-                           USD/EUR curves of the risk stay without points (R25)
+* ``DESK_PROXY_CURVES_FOR_RISK``  (off) allows UST par and ECB AAA as discount curves for USD and EUR bonds when
+                           the currency's FX-implied curve is unavailable
 * ``DESK_FX_FOREIGN_CURVE`` (``fx_implied``) the curve of an FX forward's foreign leg: ``fx_implied`` (the curve implied
                            from the CETS swap points and FORTS futures, ``<CCY> FX``) or ``xccy`` (CNY: the XCCY curve);
                            the other is the fallback when absent. ``DESK_FX_IMPLIED_FUTURES`` (on): futures extend the
@@ -315,7 +312,7 @@ class Settings:
     intraday: bool = True  # the autopilot values today's book on the hub's intraday / preliminary cuts (R11)
     intraday_trades: bool = True  # an INTRADAY run adds the day's bond trades to the book (desk.trades, TDM#557)
     intraday_rerun_min_s: int = 300  # seconds between two intraday runs for «private inputs changed» (TDM#732; 0: none)
-    proxy_curves_for_risk: bool = False  # UST par / ECB AAA / Bund proxies as the run's USD/EUR curves (R25; not OIS)
+    proxy_curves_for_risk: bool = False  # UST par / ECB AAA when the USD/EUR FX-implied curve is unavailable
     # the risk of the USD/EUR proxies (all positions) and of CNY XCCY (FX products) in their par quotes, core 0.38
     # (orchestrator.EodContext.quote_curve_risk, #171); off: their zero rates, as before
     quote_curve_risk: bool = False
@@ -443,7 +440,7 @@ class Settings:
             ("intraday_rerun_min_s", f"{self.intraday_rerun_min_s} s between runs for changed trades or terms"
                                       if self.intraday_rerun_min_s else "no pause"),
             ("intraday_trades", "on" if self.intraday_trades else "off"),
-            ("proxy_curves_for_risk", "on (UST par / ECB AAA / Bund, not OIS)" if self.proxy_curves_for_risk
+            ("proxy_curves_for_risk", "on (UST par / ECB AAA if the FX-implied curve is unavailable)" if self.proxy_curves_for_risk
              else "off (proxies shown only)"),
             ("quote_curve_risk", "on (USD/EUR proxies, CNY XCCY for FX: risk in par quotes)" if self.quote_curve_risk
              else "off (foreign curves: zero rates)"),

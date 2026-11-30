@@ -49,6 +49,33 @@ const noMoves = () => {
   return D;
 };
 
+test('#805: C05 и C12 берут валютные кривые с точками при пустых USD FX и EUR FX', { skip: !pw }, async () => {
+  const D = JSON.parse(RUN);
+  D.CURVE_MOVES['USD SOFR'] = D.BUCKETS.map(() => 7);
+  D.CURVE_MOVES['EUR ESTR'] = D.BUCKETS.map(() => -5);
+  const browser = await pw.chromium.launch();
+  try {
+    let { pg, ctx, errors } = await open(browser, 'c05-morning-brief.html', { D });
+    const market = await pg.locator('#s6 > p').innerText();
+    assert.match(market, /USD \+7 б\.п\./);
+    assert.match(market, /EUR −5 б\.п\./);
+    assert.deepStrictEqual(errors, []);
+    await ctx.close();
+
+    ({ pg, ctx, errors } = await open(browser, 'c12-terminal.html', { D }));
+    for (const [command, label] of [['curve usd', 'USD SOFR'], ['curve eur', 'EUR ESTR']]) {
+      await pg.locator('#cmd').fill(command);
+      await pg.locator('#cmd').press('Enter');
+      const curve = pg.locator('table[data-vk="c12-curves"] tbody tr').filter({ hasText: label });
+      await curve.waitFor();
+    }
+    assert.deepStrictEqual(errors, []);
+    await ctx.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('#334, #336 в браузере', { skip: pw ? false : 'нет Playwright' }, async t => {
   const browser = await pw.chromium.launch();
   try {

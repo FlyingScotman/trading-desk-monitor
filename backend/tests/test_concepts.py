@@ -68,7 +68,7 @@ def test_concepts_data_js(desk):
     assert x["histDates"] == [PREV, DATE] and x["asOf"] == DATE
     h = x["hist"]
     assert h["accrualDays"] == [None, 1]
-    assert "RUB RUONIA" in h["dv01"] and "USD" not in h["dv01"] and "USD SOFR" in h["dv01"]
+    assert "RUB RUONIA" in h["dv01"] and "USD" not in h["dv01"] and "USD FX" in h["dv01"]
     assert all(len(v) == 2 for v in h["dv01"].values()) and len(h["cs01"]) == 2 and len(h["basis01"]) == 2
     assert set(h["dv01Book"]) == {"OFZ", "CORP"} and {"GOV.PD", "GOV.PK"} <= set(h["mvType"])
     assert h["pnl"]["total"][0] is None and h["pnl"]["total"][1] is not None  # no PnL on the first date
@@ -81,7 +81,7 @@ def test_concepts_data_js(desk):
     assert any(b["ccy"] == "USD" for b in x["universeFx"])
     assert x["cbr"]["next"]["date"] == "2026-10-23" and x["cbr"]["next"]["estimated"]  # the fixture's cbr_meetings
     assert x["cbr"]["meetings"][0] == "2026-10-23" and x["cbr"]["past"][0]["date"] == "2026-09-11"
-    assert x["cbr"]["keyRate"] == 14.0 and x["curveMap"]["USD"] == "USD SOFR"
+    assert x["cbr"]["keyRate"] == 14.0 and x["curveMap"]["USD"] == "USD FX"
     assert x["histSource"] == "runs" and not x["pnlPeriods"]["ytd"]["complete"]  # two runs of the year
     assert extras(desk, f"?as_of={PREV}")["histDates"] == [PREV]
 

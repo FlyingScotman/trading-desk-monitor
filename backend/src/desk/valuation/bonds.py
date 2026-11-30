@@ -122,6 +122,7 @@ from rub_fixed_income import (
 from rub_fixed_income import __version__ as CORE_VERSION
 from rub_fixed_income.dates import add_months
 
+from ..curves.fx import BOND_DISCOUNT_CURVES
 from ..curves.rates import KEY_RATE_CURVE_ID, RUONIA_OIS_CURVE_ID, kbd_fixing_id
 from ..marketdata.adapter import (
     FORMULA_FLOATER_LABEL,
@@ -987,8 +988,18 @@ def value_bonds(market: MarketSnapshot, requests: list[BondRequest], *, second_o
     for p in call.positions:
         if p.position_id in rows:
             v = rows[p.position_id]
-            note = call.disc_note if v.curve_id == call.disc else foreign_curve_note(v, v.curve_id in call.proxies)
-            out[p.position_id] = _valuation(call.prepared[p.instrument_id], v, p.quantity, call.guard, note)
+            prep = call.prepared[p.instrument_id]
+            fallback_from = v.curve_fallback_from
+            # The market's list contains only built curves, so core can see a configured fallback as its primary.
+            configured = BOND_DISCOUNT_CURVES.get(prep.instrument.currency, ())
+            if configured and v.curve_id in configured[1:]:
+                fallback_from = fallback_from or configured[0]
+            note = (call.disc_note if v.curve_id == call.disc
+                    else foreign_curve_note(v.curve_id, v.curve_id in call.proxies, fallback_from))
+            valued = _valuation(prep, v, p.quantity, call.guard, note)
+            if fallback_from:
+                valued.extra["curve_fallback_from"] = fallback_from
+            out[p.position_id] = valued
     return out, results
 
 
@@ -1032,8 +1043,9 @@ def core_call(market: MarketSnapshot, requests: list[BondRequest], *, second_ord
             out[r.position_id] = Rejected("stale_quote", f"trade date {r.quote.trade_date}, business date "
                                           f"{market.business_date}")
         elif ccy != "RUB" and not foreign.get(ccy):
-            out[r.position_id] = Rejected("no_foreign_curve", f"no {ccy} curve in the run (CNY: the XCCY curve; "
-                                          "USD/EUR: the par-yield proxies with proxy_curves_for_risk)")
+            out[r.position_id] = Rejected("no_foreign_curve", f"no {ccy} bond discount curve in the run "
+                                          "(CNY: RUSFAR then XCCY; USD/EUR: FX-implied then the par-yield proxy "
+                                          "if proxy_curves_for_risk is enabled)")
         elif ccy != "RUB" and not any(x.currency == ccy for x in market.fx):
             out[r.position_id] = Rejected("no_fx_rate", f"{ccy} on {market.business_date}")
         elif is_key_rate_floater(r.terms):
@@ -1215,14 +1227,13 @@ def _foreign_id(curve_id: str) -> bool:
     return " " in curve_id
 
 
-def foreign_curve_note(v: PositionValuation, proxy: bool) -> str | None:
-    """The assumption of a foreign bond on a proxy or a fallback curve (core ``CurveUse.proxy``,
-    ``curve_fallback_from``); None on its own curve (CNY on XCCY)."""
+def foreign_curve_note(curve_id: str, proxy: bool, fallback_from: str | None) -> str | None:
+    """The assumption of a bond valued on a fallback curve or a government par-yield proxy."""
     parts = []
-    if v.curve_fallback_from:
-        parts.append(f"curve {v.curve_fallback_from} absent: discounted on the fallback {v.curve_id}")
+    if fallback_from:
+        parts.append(f"curve {fallback_from} absent: discounted on the fallback {curve_id}")
     if proxy:
-        parts.append(f"discounted on {v.curve_id}: a government par-yield proxy, not OIS (proxy_curves_for_risk)")
+        parts.append(f"{curve_id} is a government par-yield proxy (proxy_curves_for_risk)")
     return "; ".join(parts) or None
 
 

@@ -165,7 +165,7 @@ def test_run_publishes_the_rates_curves(ctx):
     outs = value(ctx, [(s, 1000.0) for s in (OFZ, OFZ_PK, KEY)], second_order=True)
     c = tdm_run.run_content(ctx, [(f"P{i}", "OFZ", o) for i, o in enumerate(outs)], None, {})
     curves = {x["curve_id"]: x for x in c.reference["curves"]}
-    assert list(curves) == ["RUB OFZ", "RUB RUONIA", "RUB KEY"]  # the KBD: a market curve and the fixed OFZ's
+    assert list(curves) == ["RUB OFZ", "RUB RUONIA", "RUB KEY", "CNY RUSFAR"]
     for cid in ("RUB RUONIA", "RUB KEY"):
         x = curves[cid]
         assert (x["ccy"], x["kind"], len(x["points"])) == ("RUB", "swap", 11)

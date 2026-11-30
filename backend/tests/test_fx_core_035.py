@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 from rub_fixed_income import (
     RISK_BUCKETS,
+    DiscountCurve,
     FxForward,
     FxForwardLeg,
     FxForwardRiskEngine,
@@ -480,6 +481,9 @@ def synthetic_dir(tmp: Path) -> SnapshotDir:
     market = sd.market(DATE, "eod_final")
     static = copy.deepcopy(sd.get(market.static_snapshot_id).doc)
     m = copy.deepcopy(market.doc)
+    # This fixture covers the UST proxy and the ladder, so remove USD's FX-implied inputs.
+    m["data"]["futures_prices"] = [r for r in m["data"]["futures_prices"] if r.get("base_ccy") != "USD"]
+    m["data"]["fx_swaps"] = [r for r in m["data"]["fx_swaps"] if r.get("base_ccy") != "USD"]
     d = static["data"]
     inst = next(i for i in d["instruments"] if i["secid"] == USD_BOND)
     d["instruments"].append({**inst, "secid": CNY_BOND, "isin": CNY_BOND, "face_unit": "CNY",
@@ -513,22 +517,23 @@ def test_foreign_bonds_on_their_own_curve(tmp_path):
     sd = synthetic_dir(tmp_path)
     ctx = prepare(sd, DATE)
     assert ctx.fx.lineage["curves"]["USD UST"]["proxy"] is True
-    off = {o.secid: o for o in value(ctx, [(USD_BOND, 10.0), (CNY_BOND, 10.0)])}
+    off = {o.secid: o for o in value(ctx, [(USD_BOND, 10.0), (CNY_BOND, 10.0)], second_order=True)}
     cny, usd = off[CNY_BOND].valuation, off[USD_BOND].valuation
-    assert cny.discount_curve_id == "CNY XCCY" and cny.quality == "exact" and set(cny.risk()) == {"CNY XCCY"}
-    assert cny.foreign and cny.spread_curve == "CNY XCCY" and cny.accrued_rub == pytest.approx(42.548, abs=0.1)
-    assert all(f.startswith(("IR|CNY XCCY|", "CS", "FX|")) for f, _, _ in cny.hessian)
+    assert cny.discount_curve_id == "CNY RUSFAR" and cny.quality == "exact" and set(cny.risk()) == {"CNY RUSFAR"}
+    assert cny.foreign and cny.spread_curve == "CNY RUSFAR" and cny.accrued_rub == pytest.approx(42.548, abs=0.1)
+    assert all(f.startswith(("IR|CNY RUSFAR|", "CS", "FX|")) for a, b, _ in cny.hessian for f in (a, b))
+    assert any(f.startswith("IR|CNY RUSFAR|") for f, _, _ in cny.hessian)
     # USD: the proxy only with proxy_curves_for_risk; without it the fallback ladder as before
     assert off[USD_BOND].reason == "no_foreign_curve" and usd.quality == "market_value"
     on = {o.secid: o for o in value(replace(ctx, proxy_curves=True), [(USD_BOND, 10.0)])}
     usd = on[USD_BOND].valuation
     assert usd.discount_curve_id == "USD UST" and usd.quality == "assumed"
-    assert any("par-yield proxy, not OIS" in a for a in usd.assumptions)
+    assert any("government par-yield proxy" in a for a in usd.assumptions)
     pos = [(USD_BOND, "B", on[USD_BOND]), (CNY_BOND, "B", off[CNY_BOND])]
     rows = [tdm_run.position_row(replace(ctx, proxy_curves=True), "B", s, o, "x") for s, _, o in pos]
     ref = {c["curve_id"]: c for c in tdm_run.curves_reference(replace(ctx, proxy_curves=True), None, rows, [])}
-    assert ref["USD UST"]["ccy"] == "USD" and ref["USD UST"]["kind"] == "bond" and ref["CNY XCCY"]["ccy"] == "CNY"
-    assert "валютные облигации: CNY XCCY exact 1, USD UST assumed 1" in tdm_run.fx_log(ctx, pos)[0][1]
+    assert ref["USD UST"]["ccy"] == "USD" and ref["USD UST"]["kind"] == "bond" and ref["CNY RUSFAR"]["ccy"] == "CNY"
+    assert "валютные облигации: CNY RUSFAR exact 1, USD UST assumed 1" in tdm_run.fx_log(ctx, pos)[0][1]
 
 
 def test_quote_curve_risk_behind_its_setting(ctx, tmp_path):
@@ -540,7 +545,9 @@ def test_quote_curve_risk_behind_its_setting(ctx, tmp_path):
 
     from desk.orchestrator import value
 
-    assert not ctx.quote_curve_risk and ctx.fx_risk_market == ctx.risk_market
+    assert not ctx.quote_curve_risk
+    assert isinstance(ctx.risk_market.curve("USD FX").curve, DiscountCurve)
+    assert ctx.fx_risk_market.curve("USD FX") == ctx.fx.implied_requests["USD FX"]
     assert isinstance(ctx.fx.quote_entries["CNY XCCY"].curve, XccyCurveBootstrapRequest)
     assert ctx.lineage()["quote_curve_risk"] is False and ctx.curve_units()["CNY XCCY"] == "zero"
     on = replace(ctx, quote_curve_risk=True)
@@ -583,7 +590,7 @@ def test_quote_curve_risk_behind_its_setting(ctx, tmp_path):
 
 def test_rub_ofz_scenario_moves_no_foreign_curve(tmp_path):
     """TDM#220: core gives a scenario's unnamed shock (``RUB OFZ``, the KBD) to every curve it does not name, so a
-    «RUB OFZ»-only scenario moved a CNY bond's XCCY curve and the FX legs' foreign curves (``CNY FX``), which the Taylor
+    «RUB OFZ»-only scenario moved a CNY bond's discount curve and the FX legs' foreign curves (``CNY FX``), which the Taylor
     does not move. ``core_scenario`` names every curve of the run (``run_curves``, zeros by default): the shock reaches
     the KBD alone. A CNY bond and an FX forward keep their PV; their Taylor is 0, so the residual is 0 too."""
     from desk.orchestrator import value
@@ -595,12 +602,12 @@ def test_rub_ofz_scenario_moves_no_foreign_curve(tmp_path):
     norm = normalize({"curves": {"RUB OFZ": 100}})  # the KBD's 1M-6M are not shifted: a forward past a year
     LONG = terms("T9", "CNY", "RUB", "buy", 10e6, 135e6, "2028-10-17")
     named = exact.run_curves(ctx)
-    assert {"CNY XCCY", "CNY FX", RUONIA_OIS_CURVE_ID} <= set(named) and "RUB_KBD" in named
+    assert {"CNY RUSFAR", "CNY FX", RUONIA_OIS_CURVE_ID} <= set(named) and "RUB_KBD" in named
 
     def pnl(curves):
         sc = exact.core_scenario("x", norm, 0.0, curves)
         (o,) = value(ctx, [(CNY_BOND, 10.0)], position_ids=["B"], fallback=False, scenarios=(sc,))
-        assert o.valuation is not None and o.valuation.discount_curve_id == "CNY XCCY", o.reason
+        assert o.valuation is not None and o.valuation.discount_curve_id == "CNY RUSFAR", o.reason
         bond = o.core_result.scenarios[0].positions[0].pnl_rub
         _, res = dv.value(ctx, requests([LONG]), options=fxcurves.FxOptions(), scenarios=(sc,))
         return bond, sum(p.pnl_rub for p in res.scenarios[0].positions)
@@ -610,4 +617,4 @@ def test_rub_ofz_scenario_moves_no_foreign_curve(tmp_path):
     assert pnl(named) == (0.0, 0.0)
     sc = exact.core_scenario("x", norm, 0.0, named)
     shifts = dict(sc.curve_shifts_bp)
-    assert "RUB_KBD" not in shifts and shifts["CNY XCCY"] == shifts["CNY FX"] == (0.0,) * 11
+    assert "RUB_KBD" not in shifts and shifts["CNY RUSFAR"] == shifts["CNY FX"] == (0.0,) * 11

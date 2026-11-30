@@ -356,8 +356,9 @@ def test_parity_fixture_is_current(golden):
     keyhike = next(c for c in doc["cases"] if c["name"] == "keyhike")
     p = keyhike["payload"]
     assert p["factors"][-3:] == ["CS", "FX|CNY", "FX|USD"]
-    assert p["curves"] == ["RUB KEY", "RUB OFZ", "RUB RUONIA", "USD"]
-    assert {f.rsplit("|", 1)[0] for f in p["factors"] if f.startswith("IR|")} == {f"IR|{c}" for c in p["curves"]}
+    assert p["curves"] == ["CNY RUSFAR", "RUB KEY", "RUB OFZ", "RUB RUONIA", "USD"]
+    assert {f.rsplit("|", 1)[0] for f in p["factors"] if f.startswith("IR|")} == {
+        f"IR|{c}" for c in p["curves"] if c != "CNY RUSFAR"}
     basis = next(c for c in doc["cases"] if c["name"] == "basis")["expected"]["positions"]
     assert sum(1 for x in basis if x["rates"]) == 1  # only the key-rate floater has risk on RUB KEY
     by = {x["position_id"]: x for x in p["positions"]}

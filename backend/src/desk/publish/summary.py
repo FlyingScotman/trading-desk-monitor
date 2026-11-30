@@ -45,7 +45,7 @@ from ..store import CURRENT_RUNS
 
 log = logging.getLogger("desk.publish.summary")
 
-VERSION = 12  # 2: a floater's discount margin (pos[9]); 3: the OFZ basis of the KBD scheme, the spread to the KBD;
+VERSION = 13  # 2: a floater's discount margin (pos[9]); 3: the OFZ basis of the KBD scheme, the spread to the KBD;
 # 4: an OFZ-IN's nominal proxy out of the run's basis (basisIn, TDM#173); 5: an OFZ's RUONIA risk apart from its basis
 # (ofzRuo, pos[11]; TDM#213); 6: the funding its own factor, the carry without it (TDM#168); 7: a legacy tdm swap
 # (IRS / XCCY / CDS) in DER, not OTH.OTH (mvType, ``LEGACY_DER``; TDM#336); 8: an OTC row of the product group ``repo``
@@ -53,7 +53,8 @@ VERSION = 12  # 2: a floater's discount margin (pos[9]); 3: the OFZ basis of the
 # impossible risk (``risk_problem``) is in riskBad, its risk in no sum (TDM#170); 10: a KBD floater's
 # ofzRuo is its basis, its RUONIA - basis stays on RUONIA (TDM#467); 11: C18 net carry on paired PnL rows
 # 12: yield_move as a nullable PnL factor.
-CURVE_MAP = {"RUB OFZ": "RUB RUONIA", "USD": "USD SOFR", "EUR": "EUR ESTR", "CNY": "CNY XCCY"}
+# 13: map currency-only DV01 to USD FX, EUR FX and CNY RUSFAR (TDM#805).
+CURVE_MAP = {"RUB OFZ": "RUB RUONIA", "USD": "USD FX", "EUR": "EUR FX", "CNY": "CNY RUSFAR"}
 """A run's risk curve -> the concept pages' curve (``desk.api.concepts`` re-exports it; ``lib/real.js`` mirrors it).
 ``RUB OFZ`` (the KBD: a fixed-coupon OFZ's rates risk since 0.2.6, its basis in RUONIA + basis since 0.2.7, every bond's
 on a date without RUONIA OIS) is added to RUONIA: the pages' default «RUONIA + базис» view, where moving RUONIA moves the

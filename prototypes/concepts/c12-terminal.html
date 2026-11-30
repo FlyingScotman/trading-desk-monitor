@@ -74,7 +74,11 @@ body { font-family: var(--mono); font-size: 12.5px; }
   const CCY = { rub: 'RUB', руб: 'RUB', 'рубли': 'RUB', '₽': 'RUB', usd: 'USD', долл: 'USD', 'доллары': 'USD', '$': 'USD', eur: 'EUR', евро: 'EUR', cny: 'CNY', cnh: 'CNY', юань: 'CNY', юани: 'CNY' };
   const DIMS = { issuer: 'issuer', эмитент: 'issuer', эмитенты: 'issuer', эмитентам: 'issuer', iss: 'issuer', book: 'book', книга: 'book', книги: 'book', книгам: 'book', ccy: 'ccy', валюта: 'ccy', валютам: 'ccy', type: 'kind', kind: 'kind', тип: 'kind', типам: 'kind', tenor: 'tenor', срок: 'tenor', срокам: 'tenor', sector: 'sector', сектор: 'sector', секторам: 'sector', rating: 'rating', рейтинг: 'rating', рейтингам: 'rating' };
   const VERBS = { risk: 'risk', риск: 'risk', r: 'risk', pos: 'pos', поз: 'pos', p: 'pos', позиции: 'pos', pnl: 'pnl', пнл: 'pnl', cal: 'cal', кал: 'cal', календарь: 'cal', card: 'card', карточка: 'card', кар: 'card', curve: 'curve', кривая: 'curve', кривые: 'curve', hud: 'hud', сводка: 'hud', help: 'help', помощь: 'help', '?': 'help', clear: 'clear', очистить: 'clear', cls: 'clear', book: 'book', книга: 'book' };
-  const CURVES = { ruonia: 'RUB RUONIA', руония: 'RUB RUONIA', ks: 'RUB KEY', кс: 'RUB KEY', key: 'RUB KEY', ofz: 'OFZ', офз: 'OFZ', basis: 'RUB OFZ', базис: 'RUB OFZ', sofr: 'USD SOFR', usd: 'USD SOFR', estr: 'EUR ESTR', eur: 'EUR ESTR', cny: 'CNY XCCY' };
+  const noCurve = c => !c || c.pts.every(v => v == null);
+  const CURVES = { ruonia: 'RUB RUONIA', руония: 'RUB RUONIA', ks: 'RUB KEY', кс: 'RUB KEY', key: 'RUB KEY', ofz: 'OFZ', офз: 'OFZ', basis: 'RUB OFZ', базис: 'RUB OFZ', sofr: 'USD SOFR', estr: 'EUR ESTR',
+    usd: noCurve(M.curve['USD FX']) ? 'USD SOFR' : 'USD FX',
+    eur: noCurve(M.curve['EUR FX']) ? 'EUR ESTR' : 'EUR FX',
+    cny: noCurve(M.curve['CNY RUSFAR']) ? 'CNY XCCY' : 'CNY RUSFAR' };
   const DIM_DEF = {
     issuer: ['эмитент', p => M.deal(p) ? M.dealName(p) : p.issuerName],
     book: ['книга', p => p.book + ' · ' + p.bookName],
@@ -325,6 +329,7 @@ body { font-family: var(--mono); font-size: 12.5px; }
       }
       case 'curve': {
         const key = o.words.map(w => CURVES[w]).find(Boolean) || (o.ccy && CURVES[o.ccy.toLowerCase()]) || null;
+        if (key && key !== 'OFZ' && !M.curve[key]) { bd.textContent = 'Нет данных по кривой ' + key; return 'кривая'; }
         const ids = key ? [key] : ['RUB RUONIA', 'RUB KEY', 'OFZ'];
         const ser = id => {
           if (id === 'OFZ') return { name: 'ОФЗ', pts: M.ofzCurve, chg: K.ofzChg(), risk: 'RUB OFZ', unit: '%' };  // Δ КБД; нет сдвига — null (#322)

@@ -3,7 +3,7 @@
 On the contract 1.4 golden snapshot of 15.10.2026 with the synthetic CNY copy of its USD-face bond and a UST par set
 (``test_fx_core_035.synthetic_dir``), rolled to 16.10 with prices, curve quotes and FX rates moved (invented moves):
 
-- a bond core values on its own curve on both dates (CNY on XCCY; USD on the UST proxy with ``proxy_curves_for_risk``)
+- a bond core values on its own curve on both dates (CNY on RUSFAR; USD on the UST proxy with ``proxy_curves_for_risk``)
   is explained by core in its currency: carry, rolldown, rates and spread on that curve, the rate move on the D-1 PV in
   ``fx_gross`` (and at the CBR rates in ``fx_gross_cbr``), the identity in RUB;
 - a foreign bond on the fallback ladder (USD without the proxies) gets its carry at its yield; the yield move stays
@@ -104,7 +104,7 @@ def _pnl(sd: SnapshotDir, requests, *, proxy: bool = False):
 def test_cny_bond_explained_in_its_currency(two_dates):
     prev, _, out = _pnl(two_dates, [(CNY_BOND, 1000.0)])
     o = out[CNY_BOND]
-    assert o.valuation.discount_curve_id == "CNY XCCY" and o.no_pnl is None, o.no_pnl
+    assert o.valuation.discount_curve_id == "CNY RUSFAR" and o.no_pnl is None, o.no_pnl
     p = o.pnl
     assert p.extra()["method"] == "desk-flash-exact-fx-v1" and p.ccy == "CNY"
     f0, f1 = p.fx_rates

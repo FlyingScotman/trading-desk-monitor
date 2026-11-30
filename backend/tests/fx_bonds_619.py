@@ -5,8 +5,8 @@ snapshot of 15.10.2026: a EUR and a CNY copy of its amortizing USD-face bond in 
   the exact path's ``stale_quote``), none (``none``);
 - MOEX's own yield: published (``src``) or not (``nosrc``).
 
-The curves are the run's: CNY on the XCCY curve (in the golden snapshot), EUR on a synthetic ECB AAA par set that a run
-with ``proxy_curves`` discounts on; ``without_curve`` drops it again."""
+The curves are the run's: CNY on RUSFAR, EUR on a synthetic ECB AAA par set when ``proxy_curves`` is enabled.
+``without_curve`` removes the currency from the bond's available curves."""
 
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ def synthetic_dir(tmp: Path, *, eur_curve: bool = True, groups=GROUPS, clean: st
 
 
 def without_curve(ctx, ccy: str):
-    """``ctx`` of a run that has no curve of ``ccy`` (the proxy not built, the XCCY quotes missing)."""
+    """``ctx`` of a run that has no bond curve of ``ccy``."""
     fx = copy.copy(ctx.fx)
     fx.curves = {k: c for k, c in ctx.fx.curves.items() if c.ccy != ccy}
     return replace(ctx, fx=fx)

@@ -37,9 +37,10 @@ from typing import Any
 
 from rub_fixed_income import RISK_BUCKETS, BondScenario, PortfolioScenario
 
+from ..curves.fx import BOND_DISCOUNT_CURVES
 from ..curves.rates import KEY_RATE_CURVE_ID, KEY_RATE_QUOTE_UNIT, RUONIA_OIS_CURVE_ID
 from ..marketdata.bundle import SnapshotDir
-from ..orchestrator import EodContext, prepare, value
+from ..orchestrator import EodContext, foreign_bond_curves, prepare, value
 from ..valuation import derivatives as dv
 from ..valuation.bonds import OFZ_BASIS_ID, OFZ_CURVE, OFZ_SCHEME_P, RISK_CURVES, BondValuation
 from .definition import DefinitionError, definition_hash, normalize, own_spread_shock
@@ -197,9 +198,14 @@ def reprice_run(snapshots: SnapshotDir, run: Mapping[str, Any], rows: list[Mappi
         ctx = _context(snapshots, run, ctx_cache, fixings)
         for ds, ps in groups.items():  # shortcut: one core call per distinct ds; upgrade: a per-position spread shift in core
             pids = [p["position_id"] for p in ps]
+            foreign = foreign_bond_curves(ctx)
+            for pid in pids:
+                ccy, cid = facts[pid].get("ccy"), facts[pid].get("spread_curve")
+                if cid in BOND_DISCOUNT_CURVES.get(ccy, ()):
+                    foreign[ccy] = (cid,)
             scenario = core_scenario(h[:12], norm, ds, run_curves(ctx))
             outs = value(ctx, [(p["secid"], qty[p["position_id"]]) for p in ps], position_ids=pids, fallback=False,
-                         scenarios=(scenario,))
+                         scenarios=(scenario,), foreign=foreign)
             for p, o in zip(ps, outs):
                 pid = p["position_id"]
                 if o.valuation is None or o.core_result is None:

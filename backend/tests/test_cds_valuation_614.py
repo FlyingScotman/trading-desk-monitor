@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from psycopg.rows import dict_row, tuple_row
-from rub_fixed_income import BusinessCalendar, CurveEntry, DayCount, DiscountCurve
+from rub_fixed_income import BusinessCalendar, CurveEntry, DayCount, DiscountCurve, kbd_discount_curve
 from rub_fixed_income.cds import (
     AccrualOnDefault,
     CdsContract,
@@ -82,12 +82,14 @@ def discount(ccy, on):
 def with_discount(ctx, ccy, on):
     cid, disc = discount(ccy, on)
     market = SimpleNamespace(fx=lambda _: {"cbr": 91.0}, future=lambda _: None)
+    core_market = SimpleNamespace(curves=(CurveEntry(cid, "synthetic-flat", disc),))
+    kbd = replace(ctx.kbd, trade_date=on)
     return SimpleNamespace(
         business_date=on, calendar=BusinessCalendar(),
-        core_market=SimpleNamespace(curves=(CurveEntry(cid, "synthetic-flat", disc),)),
+        core_market=core_market, risk_market=core_market,
         fx=FxMarket(), fx_options=ctx.fx_options, quote_curve_risk=False, proxy_curves=False,
         risk_curve=lambda _, built: built,
-        market=market, cache=ctx.cache, kbd=ctx.kbd, curve=ctx.curve,
+        market=market, cache=ctx.cache, kbd=kbd, curve=kbd_discount_curve(kbd, zero_shock="annual_par"),
     )
 
 
@@ -137,7 +139,8 @@ def test_pricing_and_signed_risk_match_core(ctx, ccy, day_count, dc, frequency, 
 
 def test_prices_cds_on_built_curve_of_fx_implied_request(ctx):
     cid = implied_curve_id("CNY")
-    assert any(c.curve_id == cid and not isinstance(c.curve, DiscountCurve) for c in ctx.core_market.curves)
+    assert isinstance(ctx.core_market.curve(cid).curve, DiscountCurve)
+    assert ctx.fx_risk_market.curve(cid) == ctx.fx.implied_requests[cid]
     x = report("CNY")
     bp = positions.plan(ctx, position_inputs(ctx, x, [terms("CNY")]), cds_curves={KEY: curve("CNY")}, second_order=False)
     v = bp.direct[PID].valuation
@@ -246,9 +249,10 @@ def test_alternate_discount_and_carried_credit_inputs_are_visible(ctx, ccy, cid,
     local = with_discount(ctx, ccy, BD)
     # Give the desk calendar an explicit weekday holiday. Foreign CDS uses the core weekday calendar instead.
     local.calendar = BusinessCalendar(holidays=frozenset({BD + timedelta(days=1)}), version="fixture-holidays")
-    local.core_market.curves = ()
     local.proxy_curves = True
-    local.fx.curves[cid] = ForeignCurve(cid, ccy, kind, "fixture", cid, discount(ccy, BD)[1])
+    built = discount(ccy, BD)[1]
+    local.core_market.curves = (CurveEntry(cid, "fixture", built),)
+    local.fx.curves[cid] = ForeignCurve(cid, ccy, kind, "fixture", cid, built)
     extra = {"x_stub_type": "ShortFront", "x_calendar": "TEST_CAL", "x_rolling": "Following",
              "x_schedule_adjustment": "Adjusted", "x_protection_start_date": "2024-01-05", "x_begin_at_end": begin_at_end}
     x = report(ccy)
@@ -359,11 +363,10 @@ def test_daily_credit_pnl_uses_prior_quote_cs01(ctx, shift, changed):
 
 def test_fx_implied_built_curve_moves_are_in_rates(ctx):
     cid = implied_curve_id("CNY")
-    request = next(e for e in ctx.core_market.curves if e.curve_id == cid)
     prev, cur = (with_discount(ctx, "CNY", d) for d in (BD, BD + timedelta(days=1)))
     for local, rate in ((prev, 0.04), (cur, 0.041)):
-        local.core_market.curves = (request,)
-        local.fx.curves[cid] = replace(ctx.fx.curves[cid], curve=DiscountCurve.flat(local.business_date, rate))
+        built = DiscountCurve.flat(local.business_date, rate)
+        local.core_market.curves = (CurveEntry(cid, ctx.fx.curves[cid].spec_id, built),)
     x, ts = report("CNY"), [terms("CNY")]
     inputs, prev_inputs = position_inputs(cur, x, ts), position_inputs(prev, x, ts)
     curves = {KEY: curve("CNY")}

@@ -50,7 +50,10 @@ def prev(ctx):
     m = copy.copy(ctx.market)
     m.business_date = PREV
     m.fx = ctx.market.fx
-    return dataclasses.replace(p, market=m)
+    # Keep D-1 without a USD curve to exercise the NDF's missing start PV in the published PnL.
+    core = dataclasses.replace(p.core_market, curves=tuple(e for e in p.core_market.curves if e.curve_id != "USD FX"))
+    fx = dataclasses.replace(p.fx, curves={cid: c for cid, c in p.fx.curves.items() if cid != "USD FX"})
+    return dataclasses.replace(p, market=m, core_market=core, fx=fx)
 
 
 @pytest.fixture(scope="module")

@@ -12,7 +12,7 @@
  *    ставок: её риск — базис, RUONIA — без него. С 0.2.7 (#213, extra.ofz_ruonia01 у строки) риск RUONIA и риск базиса ОФЗ —
  *    два разных риска ядра: строка прогона хранит их в координатах сценариев (risk["RUB OFZ"] — базис, risk["RUB RUONIA"] —
  *    RUONIA минус базис), поэтому в «RUONIA + базис» RUONIA = сумма обеих кривых строки (её риск RUONIA), а в «КБД» у ОФЗ
- *    RUONIA нет совсем (вычитается весь её риск RUONIA, p.ofzRuo01). В прогоне 0.2.6 RUONIA ОФЗ = её базис (приближение). p.ofzSpr01 — собственный спред ОФЗ к КБД (0.2.6+; null — прогон до 0.2.6); кривые валют USD/EUR/CNY — USD SOFR / EUR ESTR / CNY XCCY (точки — если прогон их публикует,
+ *    RUONIA нет совсем (вычитается весь её риск RUONIA, p.ofzRuo01). В прогоне 0.2.6 RUONIA ОФЗ = её базис (приближение). p.ofzSpr01 — собственный спред ОФЗ к КБД (0.2.6+; null — прогон до 0.2.6); основные кривые USD/EUR/CNY — USD FX / EUR FX / CNY RUSFAR (точки — если прогон их публикует,
  *    иначе только риск); прочие кривые риска — своими строками со своей валютой (CNY implied, прокси, CHF…);
  *  - FX-дельта — по валютам (p.fxDeltaBy = fx_delta {ccy}); p.fxDelta — только в валюте позиции; ноги FX-сделки —
  *    p.legs (extra.legs); DV01 и ОВП по валюте — «по ногам» (lib/instr.js: INSTR.dv01In / INSTR.fxIn);
@@ -225,10 +225,10 @@
 
   // ---------- кривые ----------
   // Кривая риска прогона «USD» / «EUR» / «CNY» (риск по дюрации, точек нет: bonds.ccy_curve) — на кривой страниц
-  // USD SOFR / EUR ESTR / CNY XCCY; если прогон публикует саму эту кривую с точками (или кривая «CNY» — с точками), берём
+  // USD FX / EUR FX / CNY RUSFAR; если прогон публикует саму эту кривую с точками (или кривую «CNY» с точками), берём
   // её имя и точки. Любая другая кривая риска (CNY implied, прокси UST/ECB, CHF…) — своей строкой со своей валютой
   // (ccy прогона): блоки валют кокпита и лестница берут кривые по curve.ccy, не по списку.
-  const CURVE_MAP = Object.assign({ 'RUB OFZ': 'RUB RUONIA', USD: 'USD SOFR', EUR: 'EUR ESTR', CNY: 'CNY XCCY' }, X.curveMap || {});
+  const CURVE_MAP = Object.assign({ 'RUB OFZ': 'RUB RUONIA', USD: 'USD FX', EUR: 'EUR FX', CNY: 'CNY RUSFAR' }, X.curveMap || {});
   const C = D.CURVES || {}, MV = D.CURVE_MOVES || {};
   const hasPts = c => !!(c && c.pts && c.pts.some(v => num(v) != null));
   // исходная кривая прогона для кривой страниц: она сама или её псевдоним из CURVE_MAP (первая с точками)
@@ -251,7 +251,7 @@
     { id: 'RUB RUONIA', ccy: 'RUB', name: (C['RUB RUONIA'] || {}).name || 'RUONIA OIS', short: 'RUONIA', kind: 'rate', pts: ruo, chg: chg('RUB RUONIA') },
     { id: 'RUB KEY', ccy: 'RUB', name: (C['RUB KEY'] || {}).name || 'Ключевая ставка (КС)', short: 'КС', kind: 'rate', pts: pts('RUB KEY'), chg: chg('RUB KEY') },
     M.ofzView === 'kbd' ? { id: 'RUB OFZ', ccy: 'RUB', name: 'ОФЗ (КБД MOEX)', short: 'КБД', kind: 'rate', pts: kbd, chg: chg('RUB OFZ') } : basisCurve,
-    stub('USD SOFR', 'USD', 'USD'), stub('EUR ESTR', 'EUR', 'EUR'), stub('CNY XCCY', 'CNY', 'CNY'),
+    ...['USD', 'EUR', 'CNY'].map(ccy => stub(CURVE_MAP[ccy], ccy, ccy)),
   ];
   const curveOf = c => CURVE_MAP[c] || c;
   const isPk = p => p.group === 'GOV' && p.kind === 'PK';  // ОФЗ-ПК: флоатер на RUONIA, её базис — спред к RUONIA
@@ -561,10 +561,10 @@
     // дисконтирования (карточка, desk-util), а Z к КБД остаётся в своей колонке. Нет Z к RUONIA (день без кривой RUONIA OIS, прогон до
     // поля) — «Спред» прежний, к кривой дисконтирования, с её подписью. Флоатер и бумага не в рублях — как были (DM и Z своей кривой)
     if (rubZ && !flt && p.zRuonia != null) { p.zspread = p.zRuonia; p.spreadLabel = 'к RUONIA'; p.spreadName = 'Z к RUONIA'; }
-    // прокси-кривая (#31, extra.curve_proxy прогона): в день без кривой RUONIA бумага на КБД (RUB OFZ) — пометка в
-    // таблицах и карточке (K.curveProxyTag, K.curveProxyNote); прогон без поля — пометки нет
+    // Запасная кривая (extra.curve_proxy прогона): пометка в таблицах и карточке.
     const cp = ex.curve_proxy;
     p.curveProxy = cp && typeof cp === 'object' ? String(cp.text || 'на прокси-кривой ' + (cp.curve || 'RUB OFZ') + ': кривой RUONIA за дату нет') : null;
+    p.curveProxyId = p.curveProxy ? cp.curve || 'RUB OFZ' : null;
     p.mdur = num(d.mdur); p.sprDur = num(d.sprDur);
     p.accrued = num(d.accrued) || 0;
     p.mv = num(d.mvRub); p.mvCcy = num(d.mv);

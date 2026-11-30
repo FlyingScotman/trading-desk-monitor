@@ -10,10 +10,10 @@
   CH_ZURICH), each present in the static snapshot.
 - **FX-implied curves** (``<CCY> FX``, spec ``<ccy>_fx_implied_v1``): the CETS swap points of the currency (``fx_swaps``,
   1.4) chained from the spot, plus the dated FORTS FX futures past the last swap (setting ``fx_implied_futures``, on)
-  as outrights at their delivery date (none of them when the synchronous points below are taken). Core builds the
-  curve in ``value_portfolio`` (``FxImpliedCurveRequest`` on the RUONIA OIS curve); this module builds it once more
-  for the lineage, the run's curve points and to leave out a currency whose quotes do not build (no TOD/TOM anchor, a
-  gap): its lineage says why.
+  as outrights at their delivery date (none of them when the synchronous points below are taken). The built curves
+  go in ``core_market`` for bond valuation and Flash PnL. FX products get the original ``FxImpliedCurveRequest``
+  on the RUONIA OIS curve via ``EodContext.fx_risk_market``. Core 0.47 bootstraps the FX-implied curve once per job
+  using the base RUB curve.
   **Synchronous points** (hub contract 1.9, dataset ``fx_input_pairs``, TDM#729): the hub's group of a currency is one
   spot observation and, in the same minute, the best bid and offer of the first four quarterly FORTS futures, each on its
   own clock. Only the **points** are taken from it: ``mid(future) - mid(spot)`` of that minute, as
@@ -35,18 +35,20 @@
   Each future left out is in ``dropped`` (ticker -> reason). Without the points (no group, or a group not taken, the
   curve with the points not building) the curve is as before, the far futures included. The setting
   ``fx_implied_futures`` (off) leaves the group out too. Lineage of a curve:
-  ``points_source = fx_input_pairs`` and ``fx_input_group`` (``run_id``, ``content_sha256``, ``known_at``, the spot's
+  ``points_source`` identifies the inputs at the long end. For synchronous points it is ``fx_input_pairs``, with
+  ``fx_input_group`` (``run_id``, ``content_sha256``, ``known_at``, the spot's
   source, clock, mid and age, ``nodes_used``, ``nodes_dropped`` ticker -> reason) when taken; else ``fx_input_group``
   ``status = not_used`` and ``reason`` (the hub's stale reasons of the dataset such as ``no_completed_capture``, an
   unusable spot, CNY's exchange swaps, ...). A snapshot of a hub before 1.9 (no dataset) leaves the key out and the curve
-  exactly as it was. The date of a future is still its ``last_del_date`` (the day after the last trading day is TDM#730).
+  built from swap points and futures. The date of a future is still its ``last_del_date`` (the day after the last trading
+  day is TDM#730).
 - **CNY XCCY** (``CNY XCCY``, ``cny_ruonia_xccy_v1``): the hub's ``cny_ruonia_xccy`` par quotes (percent, divided by
   100) bootstrapped by core ``bootstrap_xccy_curve`` on RUONIA OIS (MOEX XCS CNYRUB terms; the joint SPFI, MOSCOW,
-  BEIJING and RUONIA calendar; the notional rate is the spot, provisional). It discounts CNY bonds.
+  BEIJING and RUONIA calendar; the notional rate is the spot, provisional). It discounts CNY bonds when CNY RUSFAR is absent.
 - **CNY RUSFAR** (``CNY RUSFAR``, ``cny_discount_factors_v1``; TDM#565): the hub's ``cny_rusfar_ois`` quotes (OIS on
   RUSFAR CNY, the Moscow Exchange's overnight CNY repo rate; fractions) bootstrapped here into a ``DiscountCurve``
   (``ois-logdf-v1``, ACT/365F) that projects the floating CNY leg of a cross-currency swap on RUSFARCNY
-  (``valuation.derivatives``); it never discounts and is never an FX forward's curve. Conventions, **provisional**
+  (``valuation.derivatives``) and discounts CNY bonds. FX forwards use their own choice of curve. Conventions, **provisional**
   (the exchange's OIS RUSFARCNY terms are not at hand): the swap starts TOM on ``FX:CNY`` (the curve date to the start
   at the latest RUSFARCNY fixing, else the shortest tenor's rate), ends the tenor later (modified following), pays
   once up to 1Y and annually beyond
@@ -72,8 +74,8 @@
   sources takes the first of ``ForeignOvernight.sources`` known at the cut (``adapter_rates.fixings``).
 - **Government par-yield proxies** (``USD UST``, ``EUR AAA``; ``usd_ust_par_proxy_v1``, ``eur_ecb_aaa_par_proxy_v1``):
   ``bootstrap_par_yield_curve`` of the hub's ``usd_ust_par`` / ``eur_aaa_par`` sets (percent / 100), dated the business
-  date (the hub's set may be a day or two older: said in the lineage). Bonds use them only with the setting
-  ``proxy_curves_for_risk`` (core BACKLOG #132); they are never an FX forward's curve (a proxy needs a calibrated basis).
+  date (the hub's set may be a day or two older: said in the lineage). USD and EUR bonds use them when their FX-implied
+  curve is absent and ``proxy_curves_for_risk`` is enabled. They are never an FX forward's curve (a proxy needs a calibrated basis).
 - **NDF fixings**: the CBR official rates of the snapshot as ``FxFixing(ccy, "CBR", set date, rate)``.
 - **Quote curves** (``FxMarket.quote_entries``, core 0.38, issue #171): the CNY XCCY par quotes
   (``XccyCurveBootstrapRequest``) and the proxies' par yields (``ParYieldCurveRequest``) the curves above are built from,
@@ -143,6 +145,9 @@ PROXY_SPECS = {"usd_ust_par": ("USD", "USD UST", "usd_ust_par_proxy_v1"),
 """Hub proxy quote set -> (currency, curve ID, core spec). ``eur_bund_par`` has no core spec (core BACKLOG #130)."""
 XCCY_CURVE_ID, XCCY_SPEC = "CNY XCCY", "cny_ruonia_xccy_v1"
 RUSFAR_CNY_CURVE_ID, RUSFAR_CNY_SPEC = "CNY RUSFAR", "cny_discount_factors_v1"
+BOND_DISCOUNT_CURVES = {"CNY": (RUSFAR_CNY_CURVE_ID, XCCY_CURVE_ID), "USD": ("USD FX", "USD UST"),
+                        "EUR": ("EUR FX", "EUR AAA")}
+"""Supported bond currencies and their discount curves in priority order."""
 RUSFAR_CNY_DATASET = "cny_rusfar_ois"
 RUSFAR_CNY_FIXING = "RUSFARCNY"
 RUSFAR_CNY_INDEX = "CNY-RUSFARCNY-COMPOUND"
@@ -278,8 +283,7 @@ class ForeignCurve:
     curve_id: str
     ccy: str
     kind: str
-    """``fx_implied`` | ``xccy`` | ``proxy`` | ``ois`` (``CNY RUSFAR``, ``USD SOFR``, ``EUR ESTR``: a
-    projection curve only)."""
+    """``fx_implied`` | ``xccy`` | ``proxy`` | ``ois`` (``CNY RUSFAR``, ``USD SOFR``, ``EUR ESTR``)."""
     spec_id: str
     name: str
     """The run's curve reference name (Russian)."""
@@ -307,6 +311,8 @@ class FxMarket:
     quote_entries: dict[str, CurveEntry] = field(default_factory=dict)
     """By curve ID: the quotes a curve of ``curves`` is built from (``XCCY_CURVE_ID``: ``XccyCurveBootstrapRequest``; a
     proxy: ``ParYieldCurveRequest``), for core's risk in quotes (module docstring, "Quote curves")."""
+    implied_requests: dict[str, CurveEntry] = field(default_factory=dict)
+    """FX-implied bootstrap requests by curve ID, used for FX derivatives regardless of quote risk settings."""
 
     def curve(self, ccy: str, kind: str) -> ForeignCurve | None:
         return next((c for c in self.curves.values() if c.ccy == ccy and c.kind == kind), None)
@@ -370,6 +376,11 @@ def _swap_quotes(market: Any, ccy: str, cal: BusinessCalendar, bd: date) -> tupl
         far_dates[far] = label
         quotes.append(FxSwapPointsQuote(label, near, far, r["points"]))
     return quotes, dropped, max(far_dates, default=None)
+
+
+def points_source_family(source: str) -> str:
+    """Keep intraday and settlement futures prices in the same FX curve construction method."""
+    return "futures_prices" if source == "futures_prices_intraday" else source
 
 
 def _futures_lineage(source: str | None, used: list[dict[str, Any]]) -> dict[str, Any]:
@@ -538,6 +549,15 @@ def _implied(market: Any, ccy: str, spot: FxSpot, cal: BusinessCalendar, rub: Di
         _reraise_with_group(e, group)
 
 
+def _tail_lineage(curve: DiscountCurve) -> dict[str, Any]:
+    previous_df = curve.nodes[-2][1] if len(curve.nodes) > 1 else 1.0
+    if curve.nodes and curve.nodes[-1][1] > previous_df:
+        return {"negative_tail_forward": True,
+                "tail_warning": "discount factors rise on the last segment. Flat-forward extrapolation"
+                                " extends that negative forward beyond the last node."}
+    return {}
+
+
 def _implied_from(market: Any, ccy: str, spot: FxSpot, rub: DiscountCurve, bd: date, options: FxOptions,
                   exchange: list[FxSwapPointsQuote], swap_dropped: dict[str, str], last: date | None,
                   points: list[FxSwapPointsQuote], group: dict[str, Any] | None
@@ -579,16 +599,21 @@ def _implied_from(market: Any, ccy: str, spot: FxSpot, rub: DiscountCurve, bd: d
         anchor = "assumed: no TOD/TOM swap, foreign rate 0 from the business date to the spot date"
     request = FxImpliedCurveRequest(ccy, bd, rates.RUONIA_OIS_CURVE_ID, tuple(quotes + points + futures))
     curve = request.build(rub, spot.rub_per_unit, spot.value_date)
+    if points:
+        points_source = FX_INPUT_DATASET
+    elif used:
+        points_source = "futures_prices_intraday" if source == "intraday" else "futures_prices"
+    else:
+        points_source = "fx_swaps"
     return request, curve, {
         "status": "ok", "spec_id": fx_implied_spec_id(ccy), "swaps": [q.label for q in quotes + points],
         "futures": [q.label for q in futures], "dropped": dropped, "last_node": curve.nodes[-1][0].isoformat(),
-        "rub_curve": rates.RUONIA_OIS_CURVE_ID, **({"anchor": anchor} if anchor else {}),
-        **({"points_source": FX_INPUT_DATASET,
-            "extrapolation": f"flat-forward beyond {curve.nodes[-1][0].isoformat()} (the forward between the last two "
+        "rub_curve": rates.RUONIA_OIS_CURVE_ID, "points_source": points_source, **({"anchor": anchor} if anchor else {}),
+        **({"extrapolation": f"flat-forward beyond {curve.nodes[-1][0].isoformat()} (the forward between the last two "
                              f"nodes holds): futures past the last {FX_INPUT_DATASET} point are not used (TDM#733)"}
            if points else {}),
         **({"fx_input_group": group} if group is not None else {}),
-        **_futures_lineage(source, used)}
+        **_futures_lineage(source, used), **_tail_lineage(curve)}
 
 
 def _xccy(market: Any, static: Any, spot: FxSpot, rub: DiscountCurve, bd: date
@@ -704,7 +729,8 @@ def _rusfar_cny(market: Any, cal: BusinessCalendar, bd: date, front: tuple[date,
                    last_node=nodes[-1][0].isoformat(), calendar=cal.version,
                    front_rate=f"{RUSFAR_CNY_FIXING} {front[0].isoformat()}" if front else "shortest tenor",
                    convention=RUSFAR_CNY_CONVENTION,
-                   extrapolation=f"flat-forward beyond {nodes[-1][0].isoformat()} (provisional)")
+                   extrapolation=f"flat-forward beyond {nodes[-1][0].isoformat()} (provisional)",
+                   **_tail_lineage(curve))
     return curve, lineage
 
 
@@ -907,7 +933,8 @@ def with_fx(market: Any, static: Any, core: MarketSnapshot, fx_rates: dict[str, 
         else:
             try:
                 request, built, info = _implied(market, ccy, spot, cal, rub_curve, bd, options)
-                curves.append(CurveEntry(cid, fx_implied_spec_id(ccy), request))
+                curves.append(CurveEntry(cid, fx_implied_spec_id(ccy), built))
+                out.implied_requests[cid] = CurveEntry(cid, fx_implied_spec_id(ccy), request)
                 out.curves[cid] = ForeignCurve(cid, ccy, "fx_implied", fx_implied_spec_id(ccy),
                                                f"{ccy}: из своп-пойнтов (FX implied)", built)
                 lin["curves"][cid] = info
@@ -949,7 +976,7 @@ def with_fx(market: Any, static: Any, core: MarketSnapshot, fx_rates: dict[str, 
         except (rates.RatesInputError, CoreRejection, ValueError, SnapshotError) as e:
             lin["index_fixings"][code] = {"status": "missing", "error": str(e)}
     out.index_fixings = tuple(entries)
-    if "CNY" in out.spots:  # RUSFAR CNY: the projection curve of a floating CNY leg
+    if "CNY" in out.spots:  # RUSFAR CNY: bond discounting and projection of a floating CNY leg
         cal = spot_cals["CNY"]
         front = next((e.fixings.fixings[-1] for e in entries if e.fixing_id == RUSFAR_CNY_FIXING), None)
         try:

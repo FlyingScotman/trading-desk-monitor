@@ -342,9 +342,9 @@ def test_inputs_survive_a_date_with_no_cny_spot_or_no_hub_data(ctx):
 # --- the run's curve reference, risk in quotes ---------------------------------------------------------------------
 
 
-def test_the_projection_curve_is_in_the_reference_only_with_risk_on_it(ctx):
+def test_cny_rusfar_is_in_the_reference_even_without_positions(ctx):
     names = lambda rows: {c["curve_id"] for c in tdm_run.curves_reference(ctx, ctx.market, rows, [{"ccy": "CNY"}])}
-    assert "CNY RUSFAR" not in names([]) and "CNY XCCY" in names([])
+    assert {"CNY RUSFAR", "CNY XCCY"} <= names([])
     got = tdm_run.curves_reference(ctx, ctx.market, [{"risk": {"CNY RUSFAR": {"2Y": 1.0}}}], [{"ccy": "CNY"}])
     (c,) = [c for c in got if c["curve_id"] == "CNY RUSFAR"]
     assert c["ccy"] == "CNY" and c["kind"] == "swap" and c["points"] and all(p["move_bp"] == 0 for p in c["points"])

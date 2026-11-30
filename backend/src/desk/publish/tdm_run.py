@@ -18,9 +18,9 @@ previous market says so in a WARN line: no position has a PnL then, and none is 
 Risk by curve (R8): a row's ``risk`` and ``gamma`` are per published curve (``BondValuation.risk``, the Hessian
 factors ``IR|<curve>|<bucket>``): ``RUB RUONIA`` (the discount curve of every RUB bond, a RUONIA floater's
 projection), ``RUB KEY`` (a key-rate floater's projection), ``RUB OFZ`` (the KBD: only on a date without RUONIA,
-``valuation.bonds.discount_curve``), core's foreign curves (``curves.fx``: ``CNY XCCY`` a CNY bond's, ``USD UST`` /
-``EUR AAA`` the par-yield proxies with ``proxy_curves_for_risk``, ``<CCY> FX`` an FX derivative's foreign leg), a
-currency's curve (``USD``: a foreign bond's duration proxy on the fallback ladder, a report's DV01). ``curves_reference``
+``valuation.bonds.discount_curve``), foreign curves (``CNY RUSFAR``, ``USD FX``, ``EUR FX`` for bonds, plus their
+fallbacks and FX derivatives' curves), a currency code (``USD``: duration risk when the run has no bond curve, or a
+report's DV01). ``curves_reference``
 publishes the KBD, the RUONIA OIS and key-rate curves and the foreign curves the run built (zero rates and the day's
 move; a foreign curve with its own ``ccy``) and a curve without points for every other curve of the risk; ``dv01``
 stays the sum over the curves. An FX derivative valued by core from its terms (``valuation.derivatives``) is a row
@@ -267,11 +267,10 @@ def _prev_rates(ctx: EodContext, prev: MarketView) -> dict[str, DiscountCurve]:
 def _prev_fx(ctx: EodContext, prev: MarketView, ois: DiscountCurve | None) -> dict[str, DiscountCurve]:
     """The previous date's foreign curves (``curves.fx.with_fx`` on its market, this run's static and the previous
     RUONIA OIS curve), only for the day's move: one that cannot be built is left out (move 0)."""
-    if ois is None:
-        return {}
     try:
-        base = prev.core_market(ctx.static)
-        core = replace(base, curves=(*base.curves, CurveEntry(rates.RUONIA_OIS_CURVE_ID, rates.RUONIA_OIS_SPEC, ois)))
+        core = prev.core_market(ctx.static)
+        if ois is not None:
+            core = replace(core, curves=(*core.curves, CurveEntry(rates.RUONIA_OIS_CURVE_ID, rates.RUONIA_OIS_SPEC, ois)))
         _, fxm = fxcurves.with_fx(prev, ctx.static, core, market_rates(prev), ctx.fx_options)
     except (rates.RatesInputError, SnapshotError, CoreRejection, ValueError, KeyError):
         return {}
@@ -297,9 +296,10 @@ def curves_reference(ctx: EodContext, prev: MarketView | None, rows: list[dict[s
             out.append({"curve_id": RISK_CURVES[cid], "name": name, "ccy": "RUB", "kind": "swap",
                         "points": _zero_points(built[cid], old.get(cid))})
     risk_curves = dict.fromkeys(c for r in rows for c in r.get("risk") or {})
-    # a projection curve (kind ``ois``: CNY RUSFAR, TDM#565) is published only where a row has risk on it
+    # Publish bond discount curves even without positions. Publish forecast-only curves when a row has risk on them.
     foreign = [c for cid, c in ctx.fx.curves.items()
-               if cid in risk_curves or (c.ccy in fxcurves.MAIN_CCYS and c.kind != "ois")]
+               if cid in risk_curves or (c.ccy in fxcurves.MAIN_CCYS
+                                         and (c.kind != "ois" or cid == fxcurves.RUSFAR_CNY_CURVE_ID))]
     if foreign:  # core's foreign curves of the run (curves.fx): zero rates, the move on the previous date's
         old_fx = _prev_fx(ctx, prev, old.get(rates.RUONIA_OIS_CURVE_ID)) if prev else {}
         for c in foreign:
@@ -675,8 +675,10 @@ def curve_proxy(no_ruonia: bool, t: Any, v: BondValuation) -> dict[str, Any]:
     curve (``no_ruonia``: ``bonds.discount_curve`` is the KBD): it is discounted on the KBD (core or a rung with a
     schedule) or its duration risk is on it (a rung without one: a RUONIA floater core refuses for its projection), so
     its spread is to ``RUB OFZ`` and its risk on it -- the proxy of ``RUB RUONIA``; the pages mark the row
-    (``pnl.reasons.PROXY_CURVE_TEXT``). Empty for every other row, an OFZ on the KBD by rule
-    (``OFZ_KBD_CLASSES``) and a foreign bond included."""
+    (``pnl.reasons.PROXY_CURVE_TEXT``). Foreign bonds on a fallback curve carry the same marker with the original curve."""
+    if (original := v.extra.get("curve_fallback_from")) and v.discount_curve_id:
+        return {"curve_proxy": {"curve": v.discount_curve_id, "instead_of": original, "reason": "no_foreign_curve",
+                                "text": f"Оценка на {v.discount_curve_id}: в срезе нет {original}"}}
     if not no_ruonia or t.bond_class in OFZ_KBD_CLASSES or bond_currency(t) != "RUB":
         return {}
     if v.discount_curve_id != KBD_CURVE_ID and not (v.discount_curve_id is None and OFZ_CURVE in v.curve_buckets):
@@ -763,7 +765,8 @@ def position_row(ctx: EodContext, book: str, pid: str, o: Outcome, issuer: str,
             **curve_proxy(discount_curve(ctx.core_market)[0] != DISCOUNT_CURVE_ID, t, v),
             **({"risk_missing": v.extra["risk_missing"]} if v.extra.get("risk_missing") else {}),  # TDM#764
             # TDM#619: why a bond's own yield or spread is empty (fallback.YIELD_MISSING / SPREAD_MISSING): {reason, [ccy,] text}
-            **{k: v.extra[k] for k in ("yield_missing", "spread_missing", "risk_assumption") if v.extra.get(k)},
+            **{k: v.extra[k] for k in ("yield_missing", "spread_missing", "risk_assumption", "curve_fallback_from")
+               if v.extra.get(k)},
             **({"coupon_freq_source": "schedule"} if freq and not t.coupon_frequency else {}),
             **({"not_exact_reason": o.reason} if o.reason else {}),
             **({"fx_rate": fx[0], "fx_source": fx[1]} if fx else {}),

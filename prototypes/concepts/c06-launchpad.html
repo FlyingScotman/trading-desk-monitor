@@ -118,7 +118,9 @@ body { display: flex; flex-direction: column; overflow: hidden; }
           K.table(bd, { viewKey: 'c06-fx-bonds', rows: list(), search: false, footer: true, stripe: r => K.ccyColor(r.ccy), sort: [['dv01', 1]], columns: K.cols(['name', ccyCol, 'issuer', 'tenor', 'tradeDay', 'ytm', 'dv01', 'cs01']) });
           return;
         }
-        const el = K.h('div', 'fill'); bd.appendChild(el); K.riskStack(el, { curves: ['USD SOFR', 'EUR ESTR', 'CNY XCCY'], list, labels: false });
+        const bonds = M.positions.filter(p => p.ccy !== 'RUB' && !M.deal(p));
+        const curves = M.curves.filter(c => c.ccy !== 'RUB' && bonds.some(p => p.dv01ByCurve[c.id])).map(c => c.id);
+        const el = K.h('div', 'fill'); bd.appendChild(el); K.riskStack(el, { curves, list, labels: false });
       },
     },
     matrix: {

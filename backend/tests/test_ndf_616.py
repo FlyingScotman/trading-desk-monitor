@@ -245,13 +245,18 @@ def test_a_settlement_currency_outside_the_pair_is_unsupported(valued):
 @pytest.fixture(scope="module")
 def eur_ctx(ctx):
     """The run with a synthetic EUR FX-implied curve (the fixture has none): USD's quotes scaled by EUR/USD spot."""
-    usd = next(e for e in ctx.core_market.curves if e.curve_id == "USD FX")
-    k = ctx.fx.spots["EUR"].rub_per_unit / ctx.fx.spots["USD"].rub_per_unit
+    usd = ctx.fx.implied_requests["USD FX"]
+    spot = ctx.fx.spots["EUR"]
+    k = spot.rub_per_unit / ctx.fx.spots["USD"].rub_per_unit
     qs = tuple(replace(q, points=q.points * k) if hasattr(q, "points") else replace(q, outright=q.outright * k)
                for q in usd.curve.quotes)
-    eur = replace(usd, curve_id="EUR FX", spec_id="eur_fx_implied_v1", curve=replace(usd.curve, currency="EUR",
-                                                                                     quotes=qs))
-    return replace(ctx, core_market=replace(ctx.core_market, curves=(*ctx.core_market.curves, eur)))
+    request = replace(usd.curve, currency="EUR", quotes=qs)
+    eur = replace(usd, curve_id="EUR FX", spec_id="eur_fx_implied_v1", curve=request)
+    rub = ctx.core_market.curve(RUONIA_OIS_CURVE_ID).curve
+    built = request.build(rub, spot.rub_per_unit, spot.value_date)
+    fx = replace(ctx.fx, implied_requests={**ctx.fx.implied_requests, "EUR FX": eur})
+    return replace(ctx, fx=fx, core_market=replace(ctx.core_market, curves=(
+        *ctx.core_market.curves, replace(eur, curve=built))))
 
 
 def eurusd(tid, vd, fix, **kw):

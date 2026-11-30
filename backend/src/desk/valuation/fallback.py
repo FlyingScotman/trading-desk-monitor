@@ -29,9 +29,9 @@ price of ``market_value`` / ``stale_price`` instead, with that quality (``at_las
 projection, OFZ basis and a perpetual's tail, which no duration estimate has, core's accrued, and ``orchestrator.horizon``
 carries it from the same value. The rungs' own risk below is for the bonds core refuses.
 
-A bond with a foreign face has its currency's curve in the run (CNY on XCCY, USD / EUR on the par-yield proxies with
-``proxy_curves_for_risk``: ``orchestrator.foreign_bond_curves``) and core values it on it at its last price (TDM#619): its
-yield, its Z-spread to the curve (the same ``solve_z_spread`` and ``SPREAD_CONVENTION`` as at today's price) and its risk
+A bond with a foreign face and an available discount curve (``orchestrator.foreign_bond_curves``) can be valued by core at
+its last price (TDM#619): its yield, its Z-spread to the curve (the same ``solve_z_spread`` and ``SPREAD_CONVENTION``
+as at today's price) and its risk
 on the curve, the price's age in the assumptions. Where core cannot (no curve of the currency, or a refusal of its own) the
 ladder values it below: the yield is the bond's own from the last price and the flows (``own_from_flows``), never the
 source's (MOEX's stays in the quote for a comparison), the spread is empty with its reason
@@ -63,10 +63,10 @@ until 0.2.5 -Macaulay * PV, about 15 % more, #36) split linearly between the two
 keeps the full duration); a key-rate floater books it on two curves as core does an exact one
 (``key_rate_floater_proxy``, R15): the full duration on the discount curve, the projection on ``RUB KEY``. A bond with a foreign face is valued in RUB at the CBR rate (MOEX TOM
 when CBR is missing); a bond core did not take has no curve in the ladder, so its rate risk is the duration
-estimate (DV01 in RUB per bp, modified by the bond's own yield, else said at a zero rate; the duration is its own from the
-flows and the price, TDM#619, else the source's or the time to the horizon), booked on the currency's curve (``bonds.ccy_curve``: ``USD``, ``CNY``...)
-instead of RUONIA. MOEX publishes the accrued in the settlement currency (RUB for most replacement
-bonds) and the price in % of the foreign face.
+estimate (DV01 in RUB per bp, modified by the bond's own yield, else by its curve's rate or zero; the duration is its own
+from the flows and the price, TDM#619, else the source's or the time to the horizon), booked on the selected currency
+curve if available, otherwise on the currency code (``bonds.ccy_curve``). MOEX publishes the accrued in the settlement
+currency (RUB for most replacement bonds) and the price in % of the foreign face.
 
 Yield and duration of a bond whose MOEX fields cannot be trusted (TDM#764, TDM#768). MOEX's effective yield and duration
 are read for the yield shown, the duration estimate and the carry. Not when the hub says they were computed on a wrong
@@ -682,8 +682,8 @@ fact of the position as ``extra.yield_missing`` ``{reason, text}``, ``missing_re
 the card. The source's yield is never in its place (TDM#764, #619): a figure is the monitor's own from the last price and
 the flows, or it is empty with its reason."""
 SPREAD_MISSING = {
-    "no_foreign_curve": "спреда нет: в прогоне нет кривой {ccy} (CNY — кривая XCCY, USD и EUR — прокси по par yield "
-                        "государственных облигаций, он включается настройкой или в данных нет его котировок)",
+    "no_foreign_curve": "спреда нет: в прогоне нет кривой для облигаций {ccy}. Для CNY используются RUSFAR или XCCY. "
+                        "Для USD и EUR — FX-кривая или, если включено в настройках, прокси UST par / ECB AAA",
     "core_refused": "спреда нет: расчёт по кривой {ccy} отказал ({why})",
     "no_price": "спреда нет: у бумаги нет цены за последние " + str(LOOKBACK_DAYS) + " дней",
     "schedule_broken": "спреда нет: график погашений бумаги не сходится с номиналом (см. причину отсутствия риска)",
@@ -720,9 +720,10 @@ def foreign_curve_rate(ctx: EodContext, ccy: str, years: float) -> tuple[float, 
     counterpart of ``kbd_effective_yield`` for a rouble bond)."""
     from ..orchestrator import foreign_bond_curves  # not at the top: the orchestrator imports this module
 
-    cid = next((i for i in foreign_bond_curves(ctx).get(ccy, ()) if i in ctx.fx.curves), None)
-    if cid is None:
+    candidates = foreign_bond_curves(ctx).get(ccy)
+    if not candidates:
         return None
+    cid = candidates[0]
     curve, bd, t = ctx.fx.curves[cid].curve, ctx.business_date, max(years, 1 / 365)
     d = bd + timedelta(days=max(round(t * 365), 1))
     try:
@@ -734,9 +735,8 @@ def foreign_curve_rate(ctx: EodContext, ccy: str, years: float) -> tuple[float, 
 
 def fx_spread_missing(ctx: EodContext, outcome: Outcome, ccy: str) -> dict[str, Any]:
     """``extra.spread_missing`` of a foreign-face bond the ladder values at a price (TDM#619): the run has no curve of its
-    currency (``orchestrator.foreign_bond_curves``: CNY on XCCY, USD / EUR on the par-yield proxies with the setting), or it
-    has one and core, tried at the bond's last price (``at_last_price``) or today's, refused it (``outcome``'s reason
-    and detail: its words)."""
+    currency (``orchestrator.foreign_bond_curves``), or core refused it at the last price (``at_last_price``) or today's
+    price (``outcome``'s reason and detail)."""
     from ..orchestrator import foreign_bond_curves  # not at the top: the orchestrator imports this module
 
     if not foreign_bond_curves(ctx).get(ccy):
@@ -773,11 +773,13 @@ def approximate(ctx: EodContext, outcome: Outcome, quantity: float,
                                       or face_bd is not None and face_bd <= 0)
     disc_id, disc_curve, disc_note = bond_discount(ctx, t) if face_ccy == "RUB" else ctx.discount
     disc = RISK_CURVES[disc_id]
-    curve = disc if face_ccy == "RUB" else ccy_curve(face_ccy)
+    curve = disc
     if is_fx:
         from ..orchestrator import foreign_bond_curves  # not at the top: the orchestrator imports this module
 
-        core_why = (f"no {face_ccy} curve in the run" if not foreign_bond_curves(ctx).get(face_ccy)
+        candidates = foreign_bond_curves(ctx).get(face_ccy)
+        curve = candidates[0] if candidates else ccy_curve(face_ccy)
+        core_why = (f"no {face_ccy} curve in the run" if not candidates
                     else "core refused it: " + "; ".join(x for x in (outcome.reason, outcome.detail) if x))
         why.append(f"FX bond ({face_ccy}): market value at {fx_face[1]} {fx_face[0]:g} RUB, not valued by core "
                    f"({core_why}): rate risk a duration proxy on curve {curve}")
