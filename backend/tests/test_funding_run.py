@@ -466,10 +466,11 @@ def test_summary_funding_its_own_factor_carry_without_it():
     q = {"carry": 1000.0, "rolldown": 50.0, "funding": -400.0, "rates": 300.0, "convexity": 5.0, "spread": -20.0,
          "fx_gross": 10.0, "fx_funding": 0.0, "new_trades": 7.0, "other": 1.0}
     p = summary.pnl_factors(q)
-    assert list(p) == ["carry", "funding", "rates", "spread", "fx", "trading", "other", "total"]
+    assert list(p) == ["carry", "funding", "rates", "spread", "yield_move", "fx", "trading", "other", "total"]
     assert p["carry"] == pytest.approx(1050.0) and p["funding"] == pytest.approx(-400.0)
+    assert p["yield_move"] is None
     assert p["total"] == pytest.approx(sum(q.values()))  # the factors sum to the total, net of funding
-    assert p["total"] == pytest.approx(sum(v for k, v in p.items() if k != "total"))
+    assert p["total"] == pytest.approx(sum(v for k, v in p.items() if k != "total" and v is not None))
     before = summary.pnl_factors({k: v for k, v in q.items() if k != "funding"})  # a run before B1
     assert before["funding"] is None and before["total"] == pytest.approx(p["total"] + 400.0)
     assert before["total"] == pytest.approx(sum(v for k, v in before.items() if k != "total" and v is not None))
@@ -493,5 +494,5 @@ def test_summary_funding_its_own_factor_carry_without_it():
     funded_only = summary.build([row("A", {"funding": -100.0})])
     assert funded_only["netCarry"] is None and funded_only["pnl"]["carry"] is None
     assert summary.build([row("A", {"carry": 0.0, "funding": 0.0})])["netCarry"] == 0.0
-    assert s["pnl"]["total"] == pytest.approx(sum(v for k, v in s["pnl"].items() if k != "total"))
+    assert s["pnl"]["total"] == pytest.approx(sum(v for k, v in s["pnl"].items() if k != "total" and v is not None))
     assert summary.VERSION >= 6  # summaries of older versions are rebuilt with the funding factor
