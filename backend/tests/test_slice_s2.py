@@ -111,8 +111,10 @@ def shifted_prev(ctx: EodContext, prev_date: date, shift_bp: float = SHIFT_BP, *
         published_at=())) for f in ctx.core_market.fixings)
     market = dataclasses.replace(ctx.core_market, business_date=prev_date, curves=tuple(curves), fixings=fixings,
                                  fx_fixings=tuple(f for f in ctx.core_market.fx_fixings if f.fixing_date <= prev_date))
+    # The synthetic market uses shifted discount factors. FX-implied requests belong to the original date.
+    fx = dataclasses.replace(ctx.fx, implied_requests={})
     return dataclasses.replace(ctx, kbd=params, curve=kbd_discount_curve(params, zero_shock="annual_par"),
-                               core_market=market, cache=orch.new_cache(), quote_curves=tuple(quote_curves))
+                               core_market=market, cache=orch.new_cache(), quote_curves=tuple(quote_curves), fx=fx)
 
 
 def flash_curves(prev: EodContext, ctx: EodContext) -> FlashCurves:

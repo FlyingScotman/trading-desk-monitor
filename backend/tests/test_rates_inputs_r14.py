@@ -126,7 +126,7 @@ def test_the_run_log_and_the_risk_pages_say_what_is_missing(tmp_path, store_url)
     assert [n["code"] for n in desk["riskNotes"]] == lineage
     assert desk["riskNotes"][0]["text"].endswith("облигации дисконтированы по КБД, риск отнесён на ОФЗ (RUB OFZ); "
                                                   "базис не разложен: нет кривой RUONIA")
-    assert set(desk["CURVES"]) == {"RUB OFZ", "RUB KEY"}  # no RUB RUONIA curve: the note says why
+    assert set(desk["CURVES"]) == {"RUB OFZ", "RUB KEY", "CNY RUSFAR"}  # RUSFAR CNY builds independently of RUONIA.
 
 
 def test_risk_notes_of_older_runs():

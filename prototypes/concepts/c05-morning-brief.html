@@ -104,7 +104,9 @@
   function fxRatesLine() {
     const fix = k => { const x = MH && MH.indices && MH.indices[k]; const v = x && x.value != null ? x.value : M.indices[k];
       return v == null ? null : k + ' ' + f.pct(v) + (x && x.chgBp && x.chgBp[0] ? ' · ' + f.bps(x.chgBp[0]) + ' б.п.' : ''); };
-    const c = M.curve['USD SOFR'], e = M.curve['EUR ESTR'], cn = M.curve['CNY XCCY'];
+    const c = noCurve(M.curve['USD FX']) ? M.curve['USD SOFR'] : M.curve['USD FX'];
+    const e = noCurve(M.curve['EUR FX']) ? M.curve['EUR ESTR'] : M.curve['EUR FX'];
+    const cn = noCurve(M.curve['CNY RUSFAR']) ? M.curve['CNY XCCY'] : M.curve['CNY RUSFAR'];
     // кривые без сдвигов в прогоне (CURVE_MOVES пуст) — одной фразой «… — сдвигов нет в прогоне», без «б.п.» (#342)
     const still = [];
     const cur = (cv, name) => { const nm = /прокси/.test(cv.name || '') ? esc(cv.name) : name; if (K.noMoves(cv.chg)) { still.push(nm); return null; } return nm + ' ' + chgRange(cv) + ' б.п.'; };

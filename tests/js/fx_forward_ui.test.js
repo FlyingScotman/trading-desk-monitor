@@ -67,19 +67,27 @@ t('прогон: DV01 и ОВП по валюте — по кривой и кл�
   assert.strictEqual(I.ccysOf(M.pos.X1).sort().join(','), 'CNY,USD');
 });
 
-t('прогон: кривые — из данных (implied CNY в блоке юаня, точки USD SOFR и CNY из прогона, CHF — своя валюта)', () => {
+t('прогон: готовые кривые и риск по дюрации в блоках своих валют', () => {
   const { M } = real();
   assert.strictEqual(M.curve['CNY FWD'].ccy, 'CNY');
-  assert.ok(rateCurves(M, 'CNY').includes('CNY XCCY') && rateCurves(M, 'CNY').includes('CNY FWD'));
+  assert.ok(rateCurves(M, 'CNY').includes('CNY RUSFAR') && rateCurves(M, 'CNY').includes('CNY FWD'));
   assert.strictEqual(M.curve['CHF SARON'].ccy, 'CHF');
   assert.ok(M.curve['USD SOFR'].pts.every(v => v != null), 'кривая прогона с точками — не «кривой нет»');
-  assert.strictEqual(M.curve['CNY XCCY'].pts[0], 5.4, 'точки кривой «CNY» прогона');
-  // без кривой в прогоне — заглушка по дюрации, как было
-  const { M: M2 } = real(D => { delete D.CURVES['EUR ESTR']; });
-  assert.ok(/кривой нет/.test(M2.curve['EUR ESTR'].name) && M2.curve['EUR ESTR'].pts.every(v => v == null));
+  assert.strictEqual(M.curve['CNY RUSFAR'].pts[0], 5.4, 'точки кривой «CNY» прогона');
+  assert.ok(/кривой нет/.test(M.curve['EUR FX'].name) && M.curve['EUR FX'].pts.every(v => v == null));
   // кокпит: блоки валют — по curve.ccy, без жёсткого списка кривых
   const c01 = P('concepts/c01-cockpit.html');
   assert.ok(!c01.includes("['CNY XCCY']") && c01.includes('M.curves.filter(x => x.ccy === c)'));
+});
+
+t('прогон: риск USD FX и исторический риск USD складываются в один бакет', () => {
+  const { M } = real(D => {
+    D.CURVES['USD FX'] = { ccy: 'USD', name: 'FX implied', kind: 'swap', pts: new Array(NB).fill(5) };
+    D.positions.find(p => p.id === 'X1').risk = { 'USD FX': at(0, -9), USD: at(0, -2) };
+  });
+  assert.strictEqual(M.curve['USD FX'].pts[0], 5);
+  assert.strictEqual(M.pos.X1.risk['USD FX'][0], -11);
+  assert.strictEqual(rateCurves(M, 'USD').filter(id => id === 'USD FX').length, 1);
 });
 
 t('прогон: вторая валюта кросса — в валютах деска (ОВП и курс)', () => {

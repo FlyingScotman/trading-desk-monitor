@@ -192,11 +192,12 @@ class EodContext:
 
     @property
     def fx_risk_market(self) -> MarketSnapshot:
-        """``risk_market`` and, with ``quote_curve_risk``, the CNY XCCY par quotes in place of the built curve: what the
-        FX products are valued on (``valuation.derivatives``; core rebuilds the quotes on every shock)."""
+        """The FX products' market: FX-implied requests and, with ``quote_curve_risk``, the CNY XCCY par quotes.
+        Core 0.47 bootstraps the FX-implied curve once per job using the base RUB curve."""
         q = {c.curve_id: c for c in self.quote_curves}
         if self.quote_curve_risk:
             q.update(self.fx.quote_entries)
+        q.update(self.fx.implied_requests)
         return self._with(q)
 
     def _with(self, q: dict[str, CurveEntry]) -> MarketSnapshot:
@@ -428,7 +429,8 @@ def prepare(snapshots: SnapshotDir, business_date: str, cut_type: str = "eod_fin
 
 def value(ctx: EodContext, requests: list[tuple[str, float]], *, second_order: bool = False,
           position_ids: list[str] | None = None, fallback: bool = True,
-          carried_spreads: dict[str, CarriedSpread] | None = None, scenarios: tuple = ()) -> list[Outcome]:
+          carried_spreads: dict[str, CarriedSpread] | None = None, scenarios: tuple = (),
+          foreign: dict[str, tuple[str, ...]] | None = None) -> list[Outcome]:
     """``position_ids`` (the book's, unique) name the positions in the core results; default the request index.
 
     With ``fallback`` (the owner's rule: a bond is valued somehow rather than not at all) every outcome
@@ -439,14 +441,14 @@ def value(ctx: EodContext, requests: list[tuple[str, float]], *, second_order: b
     price of its own (a foreign-face bond with a quote of an earlier day too, TDM#619) is valued by core at the ladder's
     price (``fallback.at_last_price``, TDM#383) and a RUB one also at its model price (``fallback.at_model_price``,
     TDM#441), its rung's quality kept; the ladder's own estimate stays for the bonds core refuses there (a foreign bond
-    without a curve of its currency: its own yield, no spread, and why: ``fallback.fx_spread_missing``). ``scenarios`` (core ``PortfolioScenario``) are repriced by core: ``core_result.scenarios``."""
+    without a curve of its currency: its own yield, no spread, and why: ``fallback.fx_spread_missing``). ``scenarios`` (core
+    ``PortfolioScenario``) are repriced by core. An exact scenario replay can pass ``foreign`` with the stored discount
+    curves of the run."""
     pids = _pids(requests, position_ids)
     index = {p: i for i, p in enumerate(pids)}
     out, todo = bond_requests(ctx, requests, pids)
-    valued, results = value_bonds(ctx.risk_market, todo, second_order=second_order, cache=ctx.cache,
-                                  scenarios=scenarios, foreign=foreign_bond_curves(ctx),
-                                  quote_curve_risk=ctx.quote_curve_risk, ofz_basis=ctx.ofz_basis)
-    by_pid = {p.position_id: r for r in results for p in r.positions}
+    foreign = foreign_bond_curves(ctx) if foreign is None else foreign
+    valued, by_pid = _core_at(ctx, todo, second_order, scenarios, foreign)
     for pid, v in valued.items():
         o = out[index[pid]]
         if isinstance(v, Rejected):
@@ -459,7 +461,7 @@ def value(ctx: EodContext, requests: list[tuple[str, float]], *, second_order: b
         at_price = {pid: (o, r) for pid, o, (_, qty) in zip(pids, out, requests) if o.valuation is None
                     and (r := at_last_price(ctx, pid, o, qty, fb)) is not None}
         if at_price:
-            valued, by_pid = _core_at(ctx, [r[0] for _, r in at_price.values()], second_order, scenarios)
+            valued, by_pid = _core_at(ctx, [r[0] for _, r in at_price.values()], second_order, scenarios, foreign)
             for pid, v in valued.items():
                 o, (_, quality, notes) = at_price[pid]
                 if isinstance(v, BondValuation):
@@ -483,7 +485,7 @@ def value(ctx: EodContext, requests: list[tuple[str, float]], *, second_order: b
         at_model = {pid: (o, r) for pid, o, (_, qty) in zip(pids, out, requests) if (m := o.valuation) is not None
                     and m.quality == "model_price" and (r := at_model_price(ctx, pid, o, qty, m.clean_pct)) is not None}
         if at_model:
-            valued, by_pid = _core_at(ctx, [r for _, r in at_model.values()], second_order, scenarios)
+            valued, by_pid = _core_at(ctx, [r for _, r in at_model.values()], second_order, scenarios, foreign)
             for pid, v in valued.items():
                 o, m = at_model[pid][0], at_model[pid][0].valuation
                 assert m is not None
@@ -499,12 +501,12 @@ def value(ctx: EodContext, requests: list[tuple[str, float]], *, second_order: b
     return out
 
 
-def _core_at(ctx: EodContext, reqs: list[BondRequest], second_order: bool, scenarios: tuple
+def _core_at(ctx: EodContext, reqs: list[BondRequest], second_order: bool, scenarios: tuple,
+             foreign: dict[str, tuple[str, ...]]
              ) -> tuple[dict[str, BondValuation | Rejected], dict[str, PortfolioRiskResult]]:
-    """``value_bonds`` of fallback rungs' requests at their price (``at_last_price``, ``at_model_price``) on the run's
-    inputs, and the core result of each position."""
+    """Price each request on the run's inputs and index the core results by position."""
     valued, results = value_bonds(ctx.risk_market, reqs, second_order=second_order, cache=ctx.cache, scenarios=scenarios,
-                                  foreign=foreign_bond_curves(ctx), quote_curve_risk=ctx.quote_curve_risk,
+                                  foreign=foreign, quote_curve_risk=ctx.quote_curve_risk,
                                   ofz_basis=ctx.ofz_basis)
     return valued, {p.position_id: r for r in results for p in r.positions}
 
@@ -593,13 +595,13 @@ def horizon(ctx: EodContext, requests: list[tuple[str, float]], horizon_date: da
 
 
 def foreign_bond_curves(ctx: EodContext) -> dict[str, tuple[str, ...]]:
-    """ccy -> the curves a foreign bond is discounted on, in order (core ``foreign_curves`` then its
-    ``foreign_curve_fallbacks``; core BACKLOG #132): CNY on the XCCY curve; USD and EUR on the government par-yield
-    proxies only with the setting ``proxy_curves_for_risk``. A currency without one stays on the fallback ladder."""
-    out: dict[str, tuple[str, ...]] = {"CNY": (fxcurves.XCCY_CURVE_ID,)}
-    if ctx.proxy_curves:
-        out.update({ccy: (cid,) for ccy, cid, _ in fxcurves.PROXY_SPECS.values()})
-    return {c: ids for c, ids in out.items() if any(i in ctx.fx.curves for i in ids)}
+    """Available discount curves in priority order for CNY, USD and EUR bonds."""
+    out = {}
+    for ccy, ids in fxcurves.BOND_DISCOUNT_CURVES.items():
+        candidates = ids if ctx.proxy_curves or ccy == "CNY" else ids[:1]
+        if available := tuple(cid for cid in candidates if cid in ctx.fx.curves):
+            out[ccy] = available
+    return out
 
 
 def with_cbr(pnl: FlashPnl, prev: EodContext, ctx: EodContext) -> FlashPnl:
@@ -666,7 +668,14 @@ def attach_pnl(prev: EodContext, prev_outcomes: list[Outcome], ctx: EodContext, 
             # a foreign bond (core 0.34) in its currency on its own curve, the rate move in fx_gross; a model price on
             # one date: its spread step is price discovery, in other (TDM#441)
             try:
-                o.pnl = with_cbr(price_discovery(explain(pv, ov, curves, cache), pv, ov), prev, ctx)
+                pnl = with_cbr(price_discovery(explain(pv, ov, curves, cache), pv, ov), prev, ctx)
+                cid = ov.discount_curve_id
+                old_source = prev.fx.lineage.get("curves", {}).get(cid, {}).get("points_source")
+                new_source = ctx.fx.lineage.get("curves", {}).get(cid, {}).get("points_source")
+                if (cid and old_source and new_source
+                        and fxcurves.points_source_family(old_source) != fxcurves.points_source_family(new_source)):
+                    pnl = replace(pnl, curve_source_changed={"curve": cid, "from": old_source, "to": new_source})
+                o.pnl = pnl
             except NoPnl as e:
                 # a rung core valued on both dates had the simple PnL before the exact steps (TDM#441): when they
                 # refuse, it keeps it, with why in other_reason

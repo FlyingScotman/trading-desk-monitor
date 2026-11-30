@@ -39,7 +39,7 @@ from desk.valuation.fallback import (
 )
 
 Q = 1000.0
-CURVE = {"EUR": "EUR AAA", "CNY": "CNY XCCY"}
+CURVE = {"EUR": "EUR AAA", "CNY": "CNY RUSFAR"}
 SOURCE_YIELD = 5.1
 """What MOEX publishes in the groups with a yield (``fx_bonds_619.synthetic_dir``): far from the bond's own, which a
 price of 97.25 and the flows give about 9.5 %."""
@@ -84,9 +84,9 @@ def test_the_groups_of_the_issue_before_the_change_are_what_the_issue_says(ctx):
     bare = _value(without_curve(ctx, "EUR"))
     assert {o.reason for g, o in bare.items() if g[:2] == ("EUR", "today")} == {"no_foreign_curve"}
     assert {o.reason for g, o in bare.items() if g[:2] == ("CNY", "today")} == {None}
-    assert foreign_bond_curves(ctx) == {"CNY": ("CNY XCCY",), "EUR": ("EUR AAA",)}
+    assert foreign_bond_curves(ctx) == {"CNY": ("CNY RUSFAR", "CNY XCCY"), "USD": ("USD FX",), "EUR": ("EUR AAA",)}
     assert "EUR" not in foreign_bond_curves(without_curve(ctx, "EUR"))
-    assert set(foreign_bond_curves(replace(ctx, proxy_curves=False))) == {"CNY"}  # the setting off: EUR has none
+    assert set(foreign_bond_curves(replace(ctx, proxy_curves=False))) == {"CNY", "USD"}
 
 
 # --- a price and the curve of the currency: yield and spread, one rule ---------------------------------------
@@ -131,7 +131,7 @@ def test_a_bond_with_no_quote_today_and_a_price_before_is_valued_by_core_at_that
     monkeypatch.setattr(FallbackContext, "past_quotes", lambda self, terms: iter([earlier]))
     v = _value(ctx, [g])[g].valuation
     assert v.quality == "stale_price" and math.isfinite(v.ytm_pct) and math.isfinite(v.z_spread_bp)
-    assert f"last price {STALE_DATE}, 3 days old (legal_close)" in v.assumptions and v.discount_curve_id == "CNY XCCY"
+    assert f"last price {STALE_DATE}, 3 days old (legal_close)" in v.assumptions and v.discount_curve_id == "CNY RUSFAR"
 
 
 # --- a price and no curve: its own yield, no spread and why -------------------------------------------------
@@ -159,7 +159,7 @@ def test_without_the_curve_the_yield_is_the_bonds_own_and_the_spread_says_why_it
     assert not any("zero rate" in a for a in v.assumptions)
 
 
-def test_the_setting_off_is_no_curve_for_a_eur_bond_and_the_xccy_curve_stays_for_a_cny_one(ctx):
+def test_the_setting_off_is_no_curve_for_a_eur_bond_and_rusfar_stays_for_a_cny_one(ctx):
     off = replace(ctx, proxy_curves=False)
     got = _value(off, [("EUR", "stale", "src"), ("CNY", "stale", "src")])
     eur, cny = got[("EUR", "stale", "src")].valuation, got[("CNY", "stale", "src")].valuation
@@ -198,10 +198,10 @@ def test_a_yield_that_cannot_be_computed_is_empty_not_the_sources(ctx):
     # the curve is in the run: the spread is empty because core refused, with its words
     sm = v.extra["spread_missing"]
     assert sm["reason"] == "core_refused" and "face_mismatch; quote face 500.0 vs static 1000.0" in sm["text"]
-    # the duration is the source's (the bond has no flows' own: said), the rate the XCCY curve's at that duration
+    # The duration is the source's and the rate is from CNY RUSFAR at that duration.
     rate, cid = foreign_curve_rate(ctx, "CNY", v.macaulay_years)
-    assert cid == "CNY XCCY" and 0 < rate < 0.5
-    assert any(f"DV01 modified by the CNY XCCY rate at the duration, {rate * 100:.2f} %" in a
+    assert cid == "CNY RUSFAR" and 0 < rate < 0.5 and set(v.risk()) == {cid}
+    assert any(f"DV01 modified by the CNY RUSFAR rate at the duration, {rate * 100:.2f} %" in a
                and "цифра источника, не проверена по потокам" in a for a in v.assumptions)
     assert v.dv01_rub == pytest.approx(-v.macaulay_years / (1 + rate) * v.pv_rub * 1e-4) and "risk_assumption" not in v.extra
 

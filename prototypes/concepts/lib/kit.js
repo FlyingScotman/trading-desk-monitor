@@ -4041,10 +4041,10 @@
     });
     fire('alias'); fire('filter');
   };
-  // прокси-кривая (#31): в день без кривой RUONIA рублёвая бумага (RUONIA-флоатер, корпоратив) дисконтирована по КБД,
-  // спред и риск — к RUB OFZ (extra.curve_proxy прогона, p.curveProxy — lib/real.js); пометка в таблице и в карточке
+  // Запасная кривая в позиции (extra.curve_proxy прогона, lib/real.js).
   K.offReportTag = r => r && r.offReport ? ' <span class="k-tag" title="вне отчёта позиций: оценена по условиям сделки">вне</span>' : '';
-  K.curveProxyTag = r => r && r.curveProxy ? ' <span class="k-tag k-proxy" title="' + esc(r.curveProxy) + '">прокси RUB OFZ</span>' : '';
+  K.curveProxyTag = r => r && r.curveProxy ? ' <span class="k-tag k-proxy" title="' + esc(r.curveProxy) + '">' +
+    esc(!r.curveProxyId || r.curveProxyId === 'RUB OFZ' ? 'прокси RUB OFZ' : 'запасная ' + r.curveProxyId) + '</span>' : '';
   K.curveProxyNote = p => p && p.curveProxy ? '<div class="k-note curve-proxy" style="overflow-wrap:anywhere;margin:8px 0;color:var(--warn)"><b>Кривая:</b> ' + esc(p.curveProxy) + '</div>' : '';
   // нет PnL позиции (R10, #31): причина сервера (pnl.reasonText; смена кривой дисконтирования — с кривыми вчера и сегодня)
   K.pnlWhy = p => p && p.pnl && p.pnl.available === false ? p.pnl.reason || null : null;

@@ -2,7 +2,7 @@
 exact ``rates`` (``pnl.flash`` module docstring, «Units of the linear terms»).
 
 Core gives a foreign bond's D-1 bucket DV01 in RUB at the D-1 rate (``fx_translated_factor_risk``); the exact steps are
-in its currency x the D rate. On the synthetic CNY (XCCY) and USD (UST proxy) bonds of ``test_batch1_fx_pnl``, rolled a
+in its currency x the D rate. On the synthetic CNY (RUSFAR) and USD (UST proxy) bonds of ``test_batch1_fx_pnl``, rolled a
 day with the curve quotes +25 bp and the FX rates x 1.10 (invented moves): the linear estimate is the exact repricing
 to its convexity, and the same day without the FX move gives the same linear rates in the bond's currency, so the FX
 move is in ``fx_gross`` only.

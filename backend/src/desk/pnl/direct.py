@@ -66,9 +66,6 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
-from rub_fixed_income import RISK_BUCKETS, RISK_PILLARS
-
-from ..curves.fx import implied_curve_id
 from ..inbox.schema import norm_ccy
 from ..marketdata.adapter import bond_currency
 from ..marketdata.manual_cds import name_key
@@ -77,7 +74,7 @@ from ..valuation.bonds import OFZ_CURVE, RUONIA_CURVE
 from ..valuation.derivatives import FLOW_DAYS, future_expiry, rouble_future
 from ..valuation.fallback import SimplePnl, fx_rate, fx_rate_cbr
 from ..valuation.fx_cross import UNCONFIRMED, CrossRow, cross_row
-from .flash import PUBLISHED_TO_CORE, FlashCurves, NoPnl, _zero
+from .flash import PUBLISHED_TO_CORE, FlashCurves, NoPnl
 from .reasons import (
     CDS_CORE_REST,
     CORE_FX_METHOD,
@@ -355,12 +352,6 @@ def _rates_split(prev: EodContext, ctx: EodContext, pv: Any, total: float, fx: f
         if curves is not None and (cds or c in RATES_CURVES):
             cid = pv.discount_curve_id if cds else PUBLISHED_TO_CORE[c]
             move = curves.curve_move_bp(cid)
-        if cds and not move and c == implied_curve_id(cds["ccy"]):
-            # FlashCurves reads built snapshot entries. FX-implied is a request there and is built in FxMarket.
-            old, new = prev.fx.curves.get(c), ctx.fx.curves.get(c)
-            if old and new:
-                move = {b: (_zero(new.curve, t) - _zero(old.curve, t)) * 10_000
-                        for b, t in zip(RISK_BUCKETS, RISK_PILLARS)}
         if keep := {b: x * move[b] for b, x in bs.items() if b in move}:
             terms[c], moves[c] = keep, {b: move[b] for b in keep}
         if any(x and b not in move for b, x in bs.items()):

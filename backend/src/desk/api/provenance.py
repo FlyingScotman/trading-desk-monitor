@@ -482,10 +482,13 @@ def _curve_state(lin: dict[str, Any], cid: str) -> tuple[str, str]:
     if info.get("proxy"):
         return "replaced", "вместо OIS — прокси по гособлигациям" + (
             f" ({info['source_curve']})" if info.get("source_curve") else "")
+    notes = []
     if info.get("futures_source") == "intraday":  # an FX-implied curve of an intraday cut (TDM#695)
-        return "ok", "по внутридневным котировкам фьючерсов" + (
-            f", на {_msk(info['futures_source_ts'])}" if info.get("futures_source_ts") else "")
-    return "ok", ""
+        notes.append("по внутридневным котировкам фьючерсов" + (
+            f", на {_msk(info['futures_source_ts'])}" if info.get("futures_source_ts") else ""))
+    if info.get("negative_tail_forward"):
+        notes.append("отрицательный форвард на последнем участке сохраняется за последним узлом")
+    return "ok", ". ".join(notes)
 
 
 def _msk(ts: str) -> str:
@@ -761,7 +764,11 @@ def _used(lin: dict[str, Any], fact: dict[str, Any], names: dict[str, str]) -> l
             out.append(_need("curve", c, names.get(c, c), "replaced",
                              f"вместо {proxy.get('instead_of')}" + (f": {proxy['text']}" if proxy.get("text") else "")))
         else:
-            out.append(_need("curve", c, names.get(c, c), "ok"))
+            st, why = _curve_state(lin, c) if c in ((lin.get("fx") or {}).get("curves") or {}) else ("ok", "")
+            out.append(_need("curve", c, names.get(c, c), st, why))
+    if original := ex.get("curve_fallback_from"):
+        out.append(_need("curve", original, names.get(original, original), "missing",
+                         "кривой нет в срезе: оценка на запасной"))
     if ex.get("fx_rate") is not None and fact.get("ccy") not in (None, "RUB"):
         out.append(_need("fx", fact["ccy"], f"курс {fact['ccy']}/RUB", "ok"))
     return out

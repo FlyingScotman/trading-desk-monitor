@@ -843,8 +843,8 @@ details.at-last .at-open::before{content:"показать"} details.at-last[ope
           <label for="fx_spot_source">Спот валютных форвардов</label>
           <div><select class="inp" id="fx_spot_source" data-key="fx_spot_source" style="max-width:320px"><option value="">по умолчанию (рыночный, как у облигаций)</option><option value="market">рыночный (MOEX 19:00)</option><option value="cets_tom">закрытие CETS TOM</option></select></div>
           <label for="proxy_curves_for_risk">Прокси-кривые USD/EUR в риске</label>
-          <div><label class="tgl"><input type="checkbox" id="proxy_curves_for_risk" data-key="proxy_curves_for_risk" data-default="false"><span class="tgl-s"></span><span>UST par / ECB AAA / Bund (не OIS)</span></label>
-            <p class="hint">По умолчанию выключено.</p></div>
+          <div><label class="tgl"><input type="checkbox" id="proxy_curves_for_risk" data-key="proxy_curves_for_risk" data-default="false"><span class="tgl-s"></span><span>UST par и ECB AAA как запасные кривые</span></label>
+            <p class="hint">Используются, когда в срезе нет USD FX или EUR FX по фьючерсам. По умолчанию выключено.</p></div>
           <label for="quote_curve_risk">Риск в котировках</label>
           <div><label class="tgl"><input type="checkbox" id="quote_curve_risk" data-key="quote_curve_risk" data-default="false"><span class="tgl-s"></span><span>иностранные кривые — в пар-котировках, а не в нулевых ставках</span></label>
             <p class="hint">По умолчанию выключено.</p></div>

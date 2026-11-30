@@ -2121,8 +2121,6 @@ def _cds_discount(ctx: Any, ccy: str) -> tuple[str, Any, str | None] | None:
     if ccy == "RUB":
         cid = primary = RUONIA_OIS_CURVE_ID
     else:
-        # The snapshot can carry an FX-implied bootstrap request. The built currency curve is in FxMarket.
-        built.update((cid, c.curve) for cid, c in ctx.fx.curves.items() if c.ccy == ccy)
         primary, others = ctx.fx.fx_curve_ids(ccy, ctx.fx_options)
         ids = [primary, *others]
         if ctx.proxy_curves:

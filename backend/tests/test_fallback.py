@@ -219,9 +219,9 @@ def test_every_position_published_with_quality(ctx, exact):
     want = Counter(o.valuation.quality for o in outs)  # floaters become exact or assumed once core prices them
     assert Counter(r["extra"]["quality"] for r in rows) == want and want["market_value"] >= 1
     assert "USD" in {r["ccy"] for r in rows} and sum(bool((r.get("fx_delta") or {}).get("USD")) for r in rows) == 1
-    # every curve of the risk is a run curve: the USD bond's on a USD curve without points
+    # The USD duration estimate has a reference without points. CNY RUSFAR is a built curve in the reference.
     assert {cid for r in rows for cid, bs in (r.get("risk") or {}).items() if any(bs.values())} \
-        <= {x["curve_id"] for x in c.reference["curves"]} == {"RUB OFZ", "RUB RUONIA", "RUB KEY", "USD"}
+        <= {x["curve_id"] for x in c.reference["curves"]} == {"RUB OFZ", "RUB RUONIA", "RUB KEY", "USD", "CNY RUSFAR"}
     assert all(not isinstance(r["ytm"], float) or math.isfinite(r["ytm"]) for r in rows)
     assert sum("оценка market_value" in w for w in warnings(c)) == want["market_value"]
     log = [m for _, m in c.log]

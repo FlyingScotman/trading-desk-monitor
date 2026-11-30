@@ -3,8 +3,8 @@
 The position of ``D-1`` (its cashflows or coupon model, quantity and calibrated Z-spread ``z0``) is repriced
 step by step until it reaches the market of ``D``. Each step changes one thing, so the components add up to
 the total by construction. "Curves" are the curves the bond depends on: its discount curve (RUONIA OIS, the KBD
-on a date without RUONIA: ``BondValuation.discount_curve_id``) and, for a floater, its projection curve (RUONIA
-OIS, then the same curve, or the key-rate projection):
+on a date without RUONIA, or the currency's curve: ``BondValuation.discount_curve_id``) and, for a floater,
+its projection curve (RUONIA OIS, the KBD, or the key-rate projection):
 
 ==========  =================================================================  ==============
 Step        Value of the D-1 position                                          Component
@@ -94,8 +94,8 @@ Key                         Definition
                             stores it), ``ofz_ruonia_risk`` (an OFZ in RUONIA + basis). ``z0_bp`` is its Z-spread
 ==========================  ===========================================================================================
 
-- A foreign bond core values on its own curve on both dates (CNY on XCCY; USD / EUR on the par-yield proxies with
-  ``proxy_curves_for_risk``; batch 1, item 5) takes the same steps in its currency on that curve (its flows, PV and
+- A foreign bond core values on the same curve on both dates (CNY RUSFAR or XCCY, USD/EUR FX or enabled par-yield
+  proxies) takes the same steps in its currency on that curve (its flows, PV and
   Z-spread are in it); each component is converted at the D market rate, and the rate move on the D-1 PV,
   ``fx_delta_ccy x (rate_D - rate_D-1)``, is ``fx_gross`` (``orchestrator.with_cbr`` adds ``fx_gross_cbr``).
 - Units of the linear terms (TDM#418): ``prev.risk()`` (and ``prev.ofz_ruonia``) is core's bucket DV01 in RUB at the
@@ -160,8 +160,8 @@ METHOD = "desk-flash-exact-v2"
 """v2: on the bond's own curves (the RUONIA discount curve, a floater's projection curve reprojected); v1 repriced
 fixed flows on the KBD only."""
 METHOD_FX = "desk-flash-exact-fx-v1"
-"""A foreign bond valued by core on both dates (CNY on XCCY, USD / EUR on the proxies): the steps in its currency on
-its own curve, the rate move in ``fx_gross`` (``explain``)."""
+"""A foreign bond valued by core on the same curve on both dates: the steps in its currency and the FX move in
+``fx_gross`` (``explain``)."""
 IDENTITY_TOLERANCE_RUB = 0.01
 PUBLISHED_TO_CORE = {v: k for k, v in RISK_CURVES.items()}
 
@@ -438,6 +438,8 @@ class FlashPnl:
     """Each trade of the day in the position with its PnL (``pnl.new_trades.trade_pnl``): ``extra["trades"]``."""
     assumption: dict[str, Any] | None = field(default=None, compare=False)
     """A PnL on an assumption instead of a missing one (``pnl.reasons.assumption``, TDM#576): ``extra["assumption"]``."""
+    curve_source_changed: dict[str, str] | None = field(default=None, compare=False)
+    """FX-implied curve ID and the sources of its long-end points on D-1 and D."""
 
     @property
     def carry_pull(self) -> float | None:
@@ -477,6 +479,7 @@ class FlashPnl:
         """``flag``, ``other_reason`` and the day's trades (``start_quantity``, ``trades``) in ``extra``, when set."""
         return {**({"flag": self.flag} if self.flag else {}),
                 **({"other_reason": self.other_reason} if self.other_reason else {}),
+                **({"curve_source_changed": self.curve_source_changed} if self.curve_source_changed else {}),
                 **({"assumption": self.assumption} if self.assumption else {}),
                 **({"start_quantity": self.start_quantity} if self.start_quantity is not None else {}),
                 **({"pnl_on_row": self.pnl_on_row} if self.pnl_on_row else {}),

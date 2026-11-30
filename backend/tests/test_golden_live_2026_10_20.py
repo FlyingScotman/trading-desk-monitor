@@ -16,8 +16,8 @@ Checked against MOEX's own figures in the snapshot (core 0.33, the backend on it
   its DV01 at its own yield within 1 % (0.2.6, #32);
 - the FX bonds' PnL 19.10 -> 20.10 at the MOEX 19:00 rate (owner, 21.10): FX +3,618 RUB on 1,000 bonds of
   RU000A10D806, not -74,036 at the CBR rate in force (the CBR move from 83.6177 to 82.8504 vs the market's from
-  82.8504 to 82.8879); the CBR figure stays beside it as ``fx_gross_cbr``. Their carry at their yield (batch 1,
-  item 5: no USD / CNY curve in these snapshots, the fallback rung) is out of «Прочее»: +2,225 RUB.
+  82.8504 to 82.8879); the CBR figure stays beside it as ``fx_gross_cbr``. USD has no curve on either date and uses
+  yield carry. CNY has a curve on D-1 only, so the attribution follows the simple PnL path.
 """
 
 from __future__ import annotations
@@ -129,7 +129,12 @@ def test_fx_bonds_pnl_at_the_19_00_rate(run):
         v = outs[s].valuation
         assert any("MOEX 19:00" in a for a in v.assumptions), s
         q = outs[s].pnl
-        assert q.carry > 0 and q.carry + q.other + q.fx_gross == pytest.approx(q.total), s
+        if ccy == "USD":
+            assert q.carry > 0
+        else:
+            assert q.carry == 0.0 and v.discount_curve_id is None
+            assert q.extra()["other_reason"]["why"] == "no_foreign_curve"
+        assert q.carry + q.other + q.fx_gross == pytest.approx(q.total), s
         delta = q.v0 / (82.8504 if ccy == "USD" else 12.4176)  # the D-1 FX delta at the 19.10 19:00 rate
         now = ctx.market.fx(ccy)["moex_19"]
         assert q.fx_gross == pytest.approx(delta * (now - (82.8504 if ccy == "USD" else 12.4176)), rel=1e-9), s

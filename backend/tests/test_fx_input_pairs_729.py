@@ -153,7 +153,7 @@ def test_the_golden_has_no_dataset_and_its_curve_is_as_before(ctx):
     assert ctx.market.fx_input_group("USD") == adapter.FxInputPick(None, adapter.NO_FX_INPUT_DATASET)
     lin = ctx.fx.lineage["curves"]["USD FX"]
     assert lin["swaps"] == GOLDEN_SWAPS and lin["futures"] == ["SiZ6"] and lin["dropped"] == {}
-    assert "fx_input_group" not in lin and "points_source" not in lin  # a hub before 1.9: nothing added
+    assert "fx_input_group" not in lin and lin["points_source"] == "futures_prices"
 
 
 def test_a_full_usd_group_gives_the_points_to_the_run_spot(ctx):
@@ -284,7 +284,8 @@ def test_a_group_that_core_cannot_build_leaves_the_far_futures_in_the_curve(ctx)
     g = group(spot={"bid": "500.0", "offer": "500.2"})
     _, fx, lin = curves_of(ctx, view(ctx, [g], mutate=results(ctx, *FAR_RESULTS)))
     usd = lin["USD FX"]
-    assert usd["fx_input_group"]["status"] == "not_used" and "points_source" not in usd and "extrapolation" not in usd
+    assert usd["fx_input_group"]["status"] == "not_used" and usd["points_source"] == "futures_prices"
+    assert "extrapolation" not in usd
     assert usd["futures"] == ["SiZ6", "SiH7", "SiM7", "SiU7", "SiZ7", "SiH8"] and usd["dropped"] == {}
     assert fx.curves["USD FX"].curve.nodes[-1][0] == H8
     assert forward(ctx, fx, "USD", H8) == pytest.approx(93.70, rel=1e-9)
@@ -310,7 +311,7 @@ def test_a_snapshot_without_the_dataset_keeps_the_far_futures_and_its_numbers(ct
     assert [d for d, _ in nodes] == [d for d, _ in NO_GROUP_USD_NODES]
     assert [v for _, v in nodes] == pytest.approx([v for _, v in NO_GROUP_USD_NODES], rel=1e-12, abs=0)
     assert usd["futures"] == ["SiZ6", "SiH7", "SiM7", "SiU7", "SiZ7"] and usd["last_node"] == Z7.isoformat()
-    assert usd["dropped"] == {} and "extrapolation" not in usd and "points_source" not in usd
+    assert usd["dropped"] == {} and "extrapolation" not in usd and usd["points_source"] == "futures_prices"
     _, fx, _ = curves_of(ctx, view(ctx, mutate=reference))
     assert forward(ctx, fx, "USD", Z7) == pytest.approx(92.05, rel=1e-9)  # the settlement price of the farthest contract
 
@@ -419,7 +420,7 @@ def test_no_usable_future_is_no_group(ctx):
         n["reasons"] = ["future_capture_missing"]
     _, _, lin = curves_of(ctx, view(ctx, [g]))
     usd = lin["USD FX"]
-    assert usd["swaps"] == GOLDEN_SWAPS and usd["futures"] == ["SiZ6"] and "points_source" not in usd  # as before
+    assert usd["swaps"] == GOLDEN_SWAPS and usd["futures"] == ["SiZ6"] and usd["points_source"] == "futures_prices"
     assert usd["fx_input_group"]["status"] == "not_used" and usd["fx_input_group"]["reason"] == "no usable future in the group"
     assert usd["fx_input_group"]["nodes_dropped"] == {s: "hub: future_capture_missing" for s, *_ in NODES}
 
@@ -440,7 +441,7 @@ def test_a_spot_that_is_not_usable_leaves_the_curve_as_before(ctx, spot, reason)
     _, _, lin = curves_of(ctx, view(ctx, [group(spot=spot)]))
     usd = lin["USD FX"]
     assert usd["fx_input_group"] == {"status": "not_used", "reason": reason}
-    assert usd["swaps"] == GOLDEN_SWAPS and usd["futures"] == ["SiZ6"] and "points_source" not in usd
+    assert usd["swaps"] == GOLDEN_SWAPS and usd["futures"] == ["SiZ6"] and usd["points_source"] == "futures_prices"
     assert usd["dropped"] == {}
 
 
@@ -475,7 +476,7 @@ def test_an_intraday_cut_takes_the_group_by_the_age_of_its_spot(ctx, age, taken)
         assert forward(ctx, fx, "USD", H7) == pytest.approx(83.76 + 3.17, rel=1e-9)
         assert usd["last_node"] == U7.isoformat()
     else:
-        assert "points_source" not in usd and usd["swaps"] == ["anchor:TOD/TOM"]
+        assert usd["points_source"] == "futures_prices_intraday" and usd["swaps"] == ["anchor:TOD/TOM"]
         assert usd["futures"] == ["SiZ6", "SiH7", "SiM7", "SiU7", "SiZ7"]  # the intraday futures as before
         why = usd["fx_input_group"]["reason"]
         assert why.startswith("intraday cut: the spot is ") and why.endswith("(at most 1800 s)")
@@ -501,7 +502,7 @@ def test_cny_with_exchange_swap_points_keeps_them(ctx):
     assert cny["fx_input_group"] == {"status": "not_used", "reason": (
         "CNY has exchange swap points in the cut: CNYRUBTODTOM:TOD/TOM, CNYRUB_TOM1D:TOM/SPT")}
     assert cny["swaps"] == ["CNYRUBTODTOM:TOD/TOM", "CNYRUB_TOM1D:TOM/SPT"] and cny["futures"] == ["CRZ6"]
-    assert "points_source" not in cny and cny["dropped"] == {}  # the golden's CNY curve
+    assert cny["points_source"] == "futures_prices" and cny["dropped"] == {}
 
 
 def test_cny_without_exchange_swap_points_takes_the_group(ctx):
@@ -552,7 +553,7 @@ def test_an_empty_dataset_says_the_hubs_reason(ctx):
     _, _, lin = curves_of(ctx, market)
     usd = lin["USD FX"]
     assert usd["fx_input_group"] == {"status": "not_used", "reason": "no USD group in fx_input_pairs (no_completed_capture)"}
-    assert usd["swaps"] == GOLDEN_SWAPS and usd["futures"] == ["SiZ6"] and "points_source" not in usd
+    assert usd["swaps"] == GOLDEN_SWAPS and usd["futures"] == ["SiZ6"] and usd["points_source"] == "futures_prices"
     assert usd["status"] == "ok"
 
 
@@ -601,7 +602,7 @@ def test_points_that_core_cannot_build_leave_the_curve_as_before(ctx):
     _, fx, lin = curves_of(ctx, view(ctx, [g]))
     usd = lin["USD FX"]
     assert usd["status"] == "ok" and usd["swaps"] == GOLDEN_SWAPS and usd["futures"] == ["SiZ6"]
-    assert usd["dropped"] == {} and "points_source" not in usd
+    assert usd["dropped"] == {} and usd["points_source"] == "futures_prices"
     info = usd["fx_input_group"]
     assert info["status"] == "not_used"
     assert info["reason"].startswith("the curve with the group's points did not build: ")
@@ -658,7 +659,7 @@ def test_a_curve_that_builds_without_the_group_points_is_ok_with_the_group_kept(
     refuse_build(monkeypatch, only_with_group_points=True)
     _, fx, lin = curves_of(ctx, view(ctx, [group()]))
     usd = lin["USD FX"]
-    assert usd["status"] == "ok" and "points_source" not in usd and usd["swaps"] == GOLDEN_SWAPS
+    assert usd["status"] == "ok" and usd["points_source"] == "futures_prices" and usd["swaps"] == GOLDEN_SWAPS
     assert usd["fx_input_group"]["status"] == "not_used" and usd["fx_input_group"]["run_id"] == 77
     assert "USD FX" in fx.curves
 
