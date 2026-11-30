@@ -60,7 +60,7 @@
   const MON = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
   const horizon = M.util.addMonths(M.asOf, 24).slice(0, 7);
   const idxOrder = arr => (a, b) => { const i = x => { const j = arr.indexOf(x); return j < 0 ? 999 : j; }; return i(a) - i(b) || String(a).localeCompare(String(b), 'ru'); };
-  const FACT = K.PNL_FACTORS;  // кэрри (без фондирования), фондирование (#168), ставки, спред, FX, сделки, прочее
+  const FACT = K.PNL_FACTORS;
   const FCOL = K.PNL_COLORS;
   const nearestBucket = t => { let b = 0, d = 1e9; M.pillars.forEach((x, i) => { const e = Math.abs(Math.log((t || 0.01) / x)); if (e < d) { d = e; b = i; } }); return M.buckets[b]; };
   const DIMS = {
@@ -107,7 +107,7 @@
     notional: { label: 'Номинал', unit: 'mm ₽', fmt: v => f.mn(v, 0), sc: 1e6, kind: 'size', parts: one(p => p.notionalRub) },
     carry: { label: 'Кэрри / день', unit: 'тыс ₽', fmt: f.k, sc: 1e3, kind: 'pnl', parts: one(p => p.carryDay) },  // без фондирования (#168)
     funding: { label: 'Фондирование / день', unit: 'тыс ₽', fmt: f.k, sc: 1e3, kind: 'pnl', parts: p => nulPart(p.fundingDay) },
-    pnl: { label: 'PnL дня', unit: 'тыс ₽', fmt: f.k, sc: 1e3, kind: 'pnl', parts: p => FACT.map(([k]) => k === 'funding' ? nulPart(p.pnl[k], { factor: k })[0] : { factor: k, v: p.pnl[k] }).filter(x => x.keep || x.v) },
+    pnl: { label: 'PnL дня', unit: 'тыс ₽', fmt: f.k, sc: 1e3, kind: 'pnl', parts: p => K.pnlFactors([p]).map(([k]) => k === 'funding' ? nulPart(p.pnl[k], { factor: k })[0] : { factor: k, v: p.pnl[k] }).filter(x => x.keep || x.v) },
     pnlMtd: { label: 'PnL MTD', note: 'Только позиции текущего прогона. Позиции, закрытые раньше в периоде, есть в итоге MTD / YTD шапки и в «PnL за период» (C19), в таблицу не входят.', unit: 'mm ₽', fmt: v => f.mn(v, 1), sc: 1e6, kind: 'pnl', parts: one(p => p.pnlMtd) },
     count: { label: 'Кол-во позиций', unit: 'шт', fmt: v => f.n(v), sc: 1, int: true, kind: 'size', parts: one(() => 1) },
   };

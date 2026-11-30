@@ -239,7 +239,7 @@ def test_floater_rates_on_both_curves(ctx, secid, curves):
 
 def test_kbd_fallback_without_ruonia(ctx, outcomes):
     """No RUONIA OIS curve in the market: the bonds are discounted on the KBD, say so (``assumed``) and carry their
-    DV01 on RUB OFZ; a PnL across the change of curve is the simple one (all in other), the run goes on."""
+    DV01 on RUB OFZ. Across a change of curve, full fixed schedules are repriced at their own yields."""
     prev = shifted_prev(ctx, ctx.business_date - timedelta(days=1), kbd_only=True)
     prevs = [prev_outcome(prev, o) for o in outcomes]
     for p in prevs:
@@ -248,13 +248,19 @@ def test_kbd_fallback_without_ruonia(ctx, outcomes):
         assert any("discounted on the KBD: no RUONIA OIS curve" in a for a in v.assumptions)
     cur = [dataclasses.replace(o) for o in outcomes]
     attach_pnl(prev, prevs, ctx, cur)
+    yield_moves = []
     for o in cur:
         assert o.pnl is not None
         if o.terms.bond_class in OFZ_KBD_CLASSES:  # on the KBD on both dates: the exact explain
             assert o.pnl.rates < 0 and abs(o.pnl.rates - o.pnl.rates_linear) < 0.02 * abs(o.pnl.rates_linear)
             continue
-        assert o.pnl.rates == 0.0 and o.pnl.other == pytest.approx(o.pnl.total)
-        assert "discounted on RUB OFZ" in o.pnl.note
+        assert o.pnl.rates == 0.0 and o.pnl.explained == pytest.approx(o.pnl.total)
+        assert "RUB OFZ on " in o.pnl.note
+        if o.pnl.yield_move is None:
+            assert o.pnl.other == pytest.approx(o.pnl.total)
+        else:
+            yield_moves.append(o.pnl.yield_move)
+    assert any(yield_moves)
     # both dates on the KBD: the exact explain on it, as before the switch
     prev2 = shifted_prev(ctx, ctx.business_date - timedelta(days=2), 2 * SHIFT_BP, kbd_only=True)
     p2 = prev_outcome(prev2, prevs[0])

@@ -622,7 +622,7 @@
     const e = d.pnl || {};
     const perDay = v => { const amount = num(v); return amount == null ? null : amount / accrualDays; };
     if (e.available === false || !d.pnl) {
-      p.pnl = { carry: null, funding: null, rates: null, spread: null, fx: null, trading: null, other: null, total: null, available: false, reason: e.reasonText || null };
+      p.pnl = { carry: null, funding: null, rates: null, spread: null, yield_move: null, fx: null, trading: null, other: null, total: null, available: false, reason: e.reasonText || null };
       p.carryDay = null; p.rollDay = null; p.fundingDay = null;
       p.carryPureDay = null; p.carryCouponDay = null; p.carryPullDay = null;
     } else {
@@ -630,8 +630,9 @@
       // Кэрри включает роллдаун. Без обоих компонентов кэрри отсутствует (B1).
       const pure = num(e.carry), roll = num(e.rolldown);
       const carry = pure == null && roll == null ? null : (pure ?? 0) + (roll ?? 0);
-      p.pnl = { carry, funding: num(e.funding), rates: z(e.rates) + z(e.convexity), spread: z(e.spread), fx: num(e.fx), fxPartial: !!e.fxPartial, trading: z(e.newTrades),
+      p.pnl = { carry, funding: num(e.funding), rates: z(e.rates) + z(e.convexity), spread: z(e.spread), yield_move: num(e.yieldMove), fx: num(e.fx), fxPartial: !!e.fxPartial, trading: z(e.newTrades),
         other: z(e.other) + z(e.reported), total: z(e.explained), available: true, method: e.methodText || e.method || null, assumption: e.assumption || null };
+      p.pnl.yieldInputs = ex.pnl?.yield_inputs || null;
       p.carryPureDay = perDay(pure); p.carryCouponDay = perDay(e.carryCoupon); p.carryPullDay = perDay(e.carryPull);
       p.rollDay = perDay(roll); p.fundingDay = perDay(p.pnl.funding);
       p.carryDay = perDay(carry);
@@ -766,14 +767,14 @@
     mvType: series(H.mvType, M.typeRows.map(t => t.id), id => sumBy(p => p.group + '.' + p.kind === id ? (M.deal(p) ? Math.abs(p.notionalRub) : p.mv) : 0)),
     mvCcy: series(H.mvCcy, M.ccys, c => sumBy(p => p.ccy === c && !M.deal(p) ? p.mv : 0)),
     // сегодня без истории: фактор, не посчитанный ни у одной позиции, — null, а не 0 (#327, B1)
-    pnl: series(H.pnl, ['carry', 'funding', 'rates', 'spread', 'fx', 'trading', 'other', 'total', 'netCarry'],
+    pnl: series(H.pnl, ['carry', 'funding', 'rates', 'spread', 'yield_move', 'fx', 'trading', 'other', 'total', 'netCarry'],
       k => {
         const get = k === 'netCarry' ? p => {
           const { carry, funding } = p.pnl;
           return carry == null || funding == null ? null : carry + funding;
         } : p => p.pnl[k];
         return positions.some(p => get(p) != null) ? sumBy(get) : null;
-      }, ['carry', 'funding', 'netCarry']),
+      }, ['carry', 'funding', 'yield_move', 'netCarry']),
   };
   if (!H.cs01) M.hist.cs01[n - 1] = sumBy(p => p.cs01);
   // позиции с невозможным риском по датам (#170, сводка прогона riskBad): их риска в суммах нет — график отмечает дату

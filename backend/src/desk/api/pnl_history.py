@@ -21,6 +21,8 @@ from .scope_rule import EFFECTIVE_PORTFOLIO_SQL, INPUT_ROW_ORDER_SQL, PORTFOLIO_
 
 KEYS = (*PNL_KEYS, "reported")
 GROSS_KEYS = tuple(k for k in PNL_KEYS if k not in ("funding", "fx_funding"))
+OPTIONAL_COMPONENTS = frozenset({"yield_move"})
+"""An absent component is inapplicable on the row and counts as zero for reconciliation."""
 MAX_PERIOD_DAYS = 1096
 
 
@@ -38,10 +40,11 @@ def amounts(pnl: dict[str, Any] | None) -> dict[str, Any]:
         comp["reported"] = None
     known = [q[k] for k in PNL_KEYS if q.get(k) is not None]
     gross = extra.get("total")
-    gap = (gross - math.fsum(q[k] for k in GROSS_KEYS)
-           if gross is not None and all(q.get(k) is not None for k in GROSS_KEYS) else None)
+    gap = (gross - math.fsum(q.get(k) or 0.0 for k in GROSS_KEYS)
+           if gross is not None and all(q.get(k) is not None or k in OPTIONAL_COMPONENTS for k in GROSS_KEYS)
+           else None)
     return {"components": comp, "total": math.fsum(known) if known else None,
-            "missing": [k for k in PNL_KEYS if q.get(k) is None],
+            "missing": [k for k in PNL_KEYS if q.get(k) is None and k not in OPTIONAL_COMPONENTS],
             "method": extra.get("method"), "note": extra.get("note"), "gross": gross,
             "grossCheck": gap, "prevDate": extra.get("prev_date"),
             "reason": r if isinstance(r := extra.get("other_reason"), dict) else None}
@@ -114,7 +117,7 @@ class Aggregate:
         self.gap.add(a["grossCheck"])
         for k, v in a["components"].items():
             applicable = (a["method"] == REPORTED_METHOD if k == "reported" else
-                          a["method"] != REPORTED_METHOD if k == "other" else True)
+                          a["method"] != REPORTED_METHOD if k == "other" else k not in OPTIONAL_COMPONENTS or v is not None)
             self.components[k].add(v)
             self.count[k] += applicable
             self.missing[k] += applicable and v is None

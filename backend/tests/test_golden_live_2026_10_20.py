@@ -16,8 +16,8 @@ Checked against MOEX's own figures in the snapshot (core 0.33, the backend on it
   its DV01 at its own yield within 1 % (0.2.6, #32);
 - the FX bonds' PnL 19.10 -> 20.10 at the MOEX 19:00 rate (owner, 21.10): FX +3,618 RUB on 1,000 bonds of
   RU000A10D806, not -74,036 at the CBR rate in force (the CBR move from 83.6177 to 82.8504 vs the market's from
-  82.8504 to 82.8879); the CBR figure stays beside it as ``fx_gross_cbr``. USD has no curve on either date and uses
-  yield carry. CNY has a curve on D-1 only, so the attribution follows the simple PnL path.
+  82.8504 to 82.8879); the CBR figure stays beside it as ``fx_gross_cbr``. USD has no curve on either date and CNY
+  has one on D-1 only. Both use yield attribution on fixed cashflows with carry and yield movement shown separately.
 """
 
 from __future__ import annotations
@@ -119,22 +119,18 @@ def test_fx_bonds_pnl_at_the_19_00_rate(run):
     o = outs["RU000A10D806"]
     p = o.pnl
     assert p.fx_gross == pytest.approx(3618.34, abs=0.01) and p.fx_gross_cbr == pytest.approx(-74036.01, abs=0.01)
-    # batch 1, item 5: a day of carry at the bond's yield out of other; without a USD curve the yield move stays in other.
-    # TDM#619: the D-1 yield is the bond's own from its price and flows (about 10.66 %), not MOEX's 10.6878 % (the carry
-    # was 2225.30): about 2.4 bp of yield, 5 rubles of carry out of other, the total as it was
+    # The curve-free attribution preserves the carry and separates the change in yield.
     assert o.valuation.quality == "market_value" and math.isfinite(o.valuation.ytm_pct)
-    assert p.carry == pytest.approx(2220.32, abs=0.01) and p.extra()["method"] == "desk-flash-yield-v1"
-    assert p.other == pytest.approx(41468.06 - 2220.32, abs=0.01) and p.total == pytest.approx(45086.40, abs=0.01)
+    assert p.carry == pytest.approx(2220.32, abs=0.01) and p.extra()["method"] == "desk-flash-yield-v2"
+    assert p.yield_move == pytest.approx(41468.06 - 2220.32, abs=0.01)
+    assert abs(p.other) < 0.01 and p.total == pytest.approx(45086.40, abs=0.01)
     for s, ccy in FX.items():
         v = outs[s].valuation
         assert any("MOEX 19:00" in a for a in v.assumptions), s
         q = outs[s].pnl
-        if ccy == "USD":
-            assert q.carry > 0
-        else:
-            assert q.carry == 0.0 and v.discount_curve_id is None
-            assert q.extra()["other_reason"]["why"] == "no_foreign_curve"
-        assert q.carry + q.other + q.fx_gross == pytest.approx(q.total), s
+        assert v.discount_curve_id is None
+        assert q.extra()["method"] == "desk-flash-yield-v2" and q.yield_move is not None
+        assert q.carry > 0 and q.explained == pytest.approx(q.total), s
         delta = q.v0 / (82.8504 if ccy == "USD" else 12.4176)  # the D-1 FX delta at the 19.10 19:00 rate
         now = ctx.market.fx(ccy)["moex_19"]
         assert q.fx_gross == pytest.approx(delta * (now - (82.8504 if ccy == "USD" else 12.4176)), rel=1e-9), s

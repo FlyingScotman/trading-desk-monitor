@@ -21,7 +21,7 @@ const ROOT = path.join(__dirname, '..', '..', 'prototypes'), ORIGIN = 'http://de
 const TYPES = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json' };
 const BAD = /\bNaN\b|\bnull\b|\bundefined\b/;
 
-async function open(browser, { width = 1440, theme = 'dark', delay } = {}) {
+async function open(browser, { width = 1440, theme = 'dark', delay, run = RUN, screen = 'c19-pnl-history.html' } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 } }), pg = await ctx.newPage(), errors = [], calls = [];
   await ctx.addInitScript(t => { try { localStorage.clear(); localStorage.setItem('concepts-theme', t); } catch (e) { } }, theme);
   pg.on('pageerror', e => errors.push('pageerror: ' + e.message));
@@ -29,7 +29,7 @@ async function open(browser, { width = 1440, theme = 'dark', delay } = {}) {
   await pg.route('**/*', async route => {
     const u = new URL(route.request().url()), json = o => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(o) }).catch(() => { });  // an aborted (superseded) request
     if (u.origin !== ORIGIN) return route.abort();
-    if (u.pathname === '/concepts-run.js') return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.CONCEPTS_RUN = ' + RUN + ';' });
+    if (u.pathname === '/concepts-run.js') return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.CONCEPTS_RUN = ' + run + ';' });
     if (u.pathname === '/concepts-data.js') return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.DESK_EXTRAS = { notes: [] };' });
     if (u.pathname === '/api/v1/auth/state') return json({ enabled: false, user: null });
     if (u.pathname.startsWith('/api/v1/history/pnl/')) calls.push(u);
@@ -45,14 +45,54 @@ async function open(browser, { width = 1440, theme = 'dark', delay } = {}) {
     if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) return route.fulfill({ status: 404, body: '' });
     return route.fulfill({ status: 200, contentType: TYPES[path.extname(f)] || 'application/octet-stream', body: fs.readFileSync(f) });
   });
-  await pg.goto(ORIGIN + '/concepts/c19-pnl-history.html');
-  await pg.waitForSelector('.k-kpis');
+  await pg.goto(ORIGIN + '/concepts/' + screen);
+  await pg.waitForSelector(screen === 'c19-pnl-history.html' ? '.k-kpis' : '[data-vk="c10-factor-matrix"]');
   return { pg, ctx, errors, calls };
 }
 const mn = (pg, v) => pg.evaluate(x => KIT.f.mn(x, 1), v);
 // the screen is drawn in the same task as its tab is marked (hashchange → renderScreen)
 const tab = async (pg, key) => { await pg.locator('#tabs [data-tab=' + key + ']').click(); await pg.waitForSelector('#tabs [data-tab=' + key + '].on'); };
 const wfNames = pg => pg.evaluate(() => echarts.getInstanceByDom(document.getElementById('wf')).getOption().xAxis[0].data);
+
+test('C10 and C19 show yield attribution only when the selection has a nonzero amount',
+  { skip: !pw && 'нет Playwright', timeout: 60000 }, async () => {
+    const browser = await pw.chromium.launch(), label = 'Доходность (без кривой)';
+    try {
+      for (const value of [undefined, 0, -23_000]) {
+        const run = JSON.parse(RUN), position = run.positions.find(p => p.pnl && p.pnl.available !== false);
+        if (value !== undefined) {
+          position.pnl.yieldMove = value;
+          position.pnl.other -= value;
+          position.extra = { ...position.extra, pnl: { yield_inputs: { y0_pct: 6.5, y1_pct: 7, dy_bp: 50 } } };
+        }
+        const c10 = await open(browser, { run: JSON.stringify(run), screen: 'c10-pnl-explain.html' });
+        assert.equal(await c10.pg.locator('[data-vk="c10-factor-matrix"] th').filter({ hasText: label }).count(), value ? 1 : 0);
+        assert.equal((await c10.pg.locator('.k-kpis').textContent()).includes(label), !!value);
+        if (value) {
+          const chart = await c10.pg.waitForFunction(name => [...document.querySelectorAll('[_echarts_instance_]')]
+            .some(el => echarts.getInstanceByDom(el)?.getOption().xAxis?.[0]?.data?.includes(name)), label);
+          assert.equal(await chart.jsonValue(), true);
+        }
+        assert.deepEqual(c10.errors, []);
+        await c10.ctx.close();
+
+        const period = structuredClone(FX.period);
+        if (value !== undefined) {
+          period.keys.push('yield_move');
+          for (const a of [period.summary, period.days[0], period.positions[0]]) {
+            a.c.yield_move = value;
+            a.c.other -= value;
+          }
+        }
+        const c19 = await open(browser, { delay: () => period });
+        assert.equal((await wfNames(c19.pg)).includes(label), !!value);
+        await tab(c19.pg, 'matrix');
+        assert.equal((await c19.pg.locator('#mt thead').textContent()).includes(label), !!value);
+        assert.deepEqual(c19.errors, []);
+        await c19.ctx.close();
+      }
+    } finally { await browser.close(); }
+  });
 
 test('C19 «PnL за период» on the synthetic fixture: A, B, C, requests, stale guard, missing data, widths', { skip: pw ? false : 'нет Playwright', timeout: 120000 }, async () => {
   const browser = await pw.chromium.launch();

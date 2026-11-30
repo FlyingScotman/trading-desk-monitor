@@ -45,14 +45,15 @@ from ..store import CURRENT_RUNS
 
 log = logging.getLogger("desk.publish.summary")
 
-VERSION = 12  # 2: a floater's discount margin (pos[9]); 3: the OFZ basis of the KBD scheme, the spread to the KBD;
+VERSION = 13  # 2: a floater's discount margin (pos[9]); 3: the OFZ basis of the KBD scheme, the spread to the KBD;
 # 4: an OFZ-IN's nominal proxy out of the run's basis (basisIn, TDM#173); 5: an OFZ's RUONIA risk apart from its basis
 # (ofzRuo, pos[11]; TDM#213); 6: the funding its own factor, the carry without it (TDM#168); 7: a legacy tdm swap
 # (IRS / XCCY / CDS) in DER, not OTH.OTH (mvType, ``LEGACY_DER``; TDM#336); 8: an OTC row of the product group ``repo``
 # is MM.REPO (money market and funding), not DER.OTC (mvType; the owner's decision in TDM#361); 9: a position with an
 # impossible risk (``risk_problem``) is in riskBad, its risk in no sum (TDM#170); 10: a KBD floater's
 # ofzRuo is its basis, its RUONIA - basis stays on RUONIA (TDM#467); 11: C18 net carry on paired PnL rows
-# 12: map currency-only DV01 to USD FX, EUR FX and CNY RUSFAR (TDM#805).
+# 12: yield_move as a nullable PnL factor.
+# 13: map currency-only DV01 to USD FX, EUR FX and CNY RUSFAR (TDM#805).
 CURVE_MAP = {"RUB OFZ": "RUB RUONIA", "USD": "USD FX", "EUR": "EUR FX", "CNY": "CNY RUSFAR"}
 """A run's risk curve -> the concept pages' curve (``desk.api.concepts`` re-exports it; ``lib/real.js`` mirrors it).
 ``RUB OFZ`` (the KBD: a fixed-coupon OFZ's rates risk since 0.2.6, its basis in RUONIA + basis since 0.2.7, every bond's
@@ -63,12 +64,12 @@ FX_PARTS = ("fx_gross", "fx_funding")
 net open currency position, the asset's FX plus the FX of its currency funding (the owner's decision of 28.10.2026,
 TDM#414). Two large offsetting amounts say nothing: no page, text or export shows them apart (``fx_net``)."""
 PNL = {"carry": ("carry", "rolldown"), "funding": ("funding",), "rates": ("rates", "convexity"), "spread": ("spread",),
-       "fx": FX_PARTS, "trading": ("new_trades",), "other": ("other",)}
+       "yield_move": ("yield_move",), "fx": FX_PARTS, "trading": ("new_trades",), "other": ("other",)}
 """The pages' PnL factors from the run's components (``compat.PNL_KEYS``): the carry is the coupon income and the
 roll-down without the funding, the position's funding (B1) is its own factor (TDM#168). The factors sum to the day's
 total as before. Funding not computed (a run before B1, not configured, a problem: no ``funding`` component) is None,
 not 0 (B1: said in words, never a free 0): ``NULLABLE``."""
-NULLABLE = frozenset({"carry", "funding", "fx"})
+NULLABLE = frozenset({"carry", "funding", "yield_move", "fx"})
 """Factors that are None, not 0, when none of their components is in the PnL; a run's sum of one is None when no
 position has it, else the sum of those that have it (the total counts it as 0, as the flash PnL does)."""
 GOV_CLASSES = {"ОФЗ-ПД": "PD", "ОФЗ-АД": "PD", "ОФЗ-ПК": "PK", "ОФЗ-ИН": "IN"}

@@ -128,13 +128,13 @@ const factorSum = (K, p) => K.PNL_FACTORS.reduce((s, [k]) => s + (p.pnl[k] || 0)
 t('#168: сумма факторов (кэрри, фондирование, ставки, …) = итог — прогон и демо; фондирование в истории отдельным рядом', () => {
   for (const opts of [{ real: true }, {}]) {
     const { M, K } = load(opts);
-    assert.strictEqual(K.PNL_FACTORS.map(x => x[0]).join(), 'carry,funding,rates,spread,fx,trading,other');
+    assert.strictEqual(K.PNL_FACTORS.map(x => x[0]).join(), 'carry,funding,rates,spread,yield_move,fx,trading,other');
     const ok = M.positions.filter(p => p.pnl.available !== false && p.pnl.total != null);
     assert.ok(ok.length > 5);
     ok.forEach(p => near(factorSum(K, p), p.pnl.total, (opts.real ? 'прогон ' : 'демо ') + p.id + ': сумма факторов = итог'));
     assert.ok(ok.some(p => p.pnl.funding), 'есть позиции с фондированием');
     assert.ok(Array.isArray(M.hist.pnl.funding) && M.hist.pnl.funding.length === M.hist.pnl.total.length, 'ряд funding в истории');
-    if (!opts.real) M.hist.pnl.total.forEach((v, i) => near(K.PNL_FACTORS.reduce((s, [k]) => s + M.hist.pnl[k][i], 0), v, 'история: сумма факторов = итог'));
+    if (!opts.real) M.hist.pnl.total.forEach((v, i) => near(K.PNL_FACTORS.reduce((s, [k]) => s + (M.hist.pnl[k]?.[i] || 0), 0), v, 'история: сумма факторов = итог'));
     assert.ok(K.posCols.funding && K.posCols.funding.key === 'fundingDay' && /без фондирования/.test(K.posCols.carry.title) && /roll-down/.test(K.tips.carry));
     const k = M.kpis(); near(k.fundingDay, M.sum(M.positions, p => p.fundingDay || 0), 'KPI фондирования за день');
   }

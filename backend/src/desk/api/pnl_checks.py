@@ -25,6 +25,7 @@ from ..pnl.reasons import (
     EXACT_V1_METHOD,
     FX_FUTURE_METHOD,
     FX_METHOD,
+    LEGACY_YIELD_METHOD,
     NO_REASON_TEXT,
     OTHER_REASON_TEXT,
     RATES_CORE_METHOD,
@@ -61,11 +62,12 @@ UNEXPL_GROUPS = {"exact": "остаток точного flash", "simple": "бе
                  "rates": "свопы, CDS и РЕПО: остаток после ставок", "other": "другой метод или не указан"}
 """``unexplainedBy`` (TDM#436): what ``other`` (and ``reported``) is, by the calculation method's group, in this order."""
 METHOD_GROUP = {EXACT_V1_METHOD: "exact", EXACT_METHOD: "exact", EXACT_FX_METHOD: "exact", SIMPLE_METHOD: "simple",
-                YIELD_METHOD: "yield", REPORTED_METHOD: "reported", FX_METHOD: "fx", CORE_FX_METHOD: "fx",
+                LEGACY_YIELD_METHOD: "yield", YIELD_METHOD: "yield", REPORTED_METHOD: "reported", FX_METHOD: "fx",
+                CORE_FX_METHOD: "fx",
                 FX_FUTURE_METHOD: "fx", RATES_CORE_METHOD: "rates"}
 """``pnl.extra.method`` -> group, the codes from their modules (TDM#452): the exact flash's rest (a changed schedule, a
 price and accrued that disagree), the simple PnL of a bond not on core on both dates (all of q x Δdirty,
-``valuation.fallback.simple_pnl``), the yield carry's yield change, the reports' PV difference, an FX deal's other
+``valuation.fallback.simple_pnl``), the yield steps' residual (the yield change in v1), the reports' PV difference, an FX deal's other
 effects, a swap's or REPO's rest after its carry and rates (``desk-rates-core-v1``); any other code (or none) — ``other``. The JS mirror (``pnl-period.js`` ``METHOD_GROUP``) is tested against it."""
 REASON_LABELS = {**OTHER_REASON_TEXT, UNRECORDED: NO_REASON_TEXT}
 """``unexplainedBy.reasons`` (TDM#442): why ``other`` (and ``reported``) is unexplained, by ``other_reason.code``, in

@@ -159,6 +159,7 @@ def test_default_bond_curve_risk_exact_flash_and_published_moves(days, ccy, cid)
     pnl = out.pnl
     assert isinstance(pnl, FlashPnl), out.no_pnl
     assert pnl.extra()["method"] == METHOD_FX and pnl.ccy == ccy and pnl.fx_rates is not None
+    assert pnl.yield_move is None
     assert all((pnl.carry, pnl.rolldown, pnl.rates, pnl.spread, pnl.fx_gross))
     assert pnl.other == pytest.approx(0, abs=0.01)
     assert pnl.carry + pnl.rolldown + pnl.rates + pnl.spread + pnl.fx_gross == pytest.approx(pnl.total, abs=0.01)
@@ -170,6 +171,31 @@ def test_default_bond_curve_risk_exact_flash_and_published_moves(days, ccy, cid)
             "curve": cid, "from": "fx_input_pairs", "to": "futures_prices"}
     else:
         assert "curve_source_changed" not in row["extra"]["pnl"]
+
+
+@pytest.mark.parametrize("fallback_curve", ["CNY XCCY", None])
+def test_cny_bond_uses_yield_when_rusfar_is_missing_on_one_date(tmp_path, fallback_curve):
+    sd, prev_doc = _market()
+    cur_doc = _roll(prev_doc, DATE, NEXT)
+    removed = {"cny_rusfar_ois"}
+    if fallback_curve is None:
+        removed.add("cny_ruonia_xccy")
+    data = cur_doc["data"]
+    data["curve_quote_sets"] = [s for s in data["curve_quote_sets"] if s["dataset"] not in removed]
+    prev, cur = _prepare(tmp_path, sd, prev_doc), _prepare(tmp_path, sd, cur_doc, NEXT)
+    _bond(prev, "CNY", "99")
+    _bond(cur, "CNY", "98.8")
+    req = [("TEST-CNY", 10.0)]
+    old, new = value(prev, req), value(cur, req)
+    assert old[0].valuation.discount_curve_id == "CNY RUSFAR"
+    assert new[0].valuation.discount_curve_id == fallback_curve
+
+    attach_pnl(prev, old, cur, new)
+    pnl = new[0].pnl
+    assert isinstance(pnl, FlashPnl), new[0].no_pnl
+    assert pnl.extra()["method"] == "desk-flash-yield-v2" and pnl.yield_move
+    assert pnl.rates == pnl.spread == 0
+    assert pnl.carry + pnl.yield_move + pnl.fx_gross == pytest.approx(pnl.total, abs=0.01)
 
 
 @pytest.mark.parametrize("ccy,cid", [("CNY", "CNY XCCY"), ("USD", "USD UST"), ("EUR", "EUR AAA")])

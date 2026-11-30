@@ -298,8 +298,18 @@
   K.tips.fx = 'FX (нетто ОВП): переоценка нетто открытой валютной позиции — FX бумаги вместе с FX её валютного ' +
     'фондирования, одной суммой. Две большие встречные суммы по отдельности не показываются.';
   // факторы PnL в порядке показа (#168: фондирование — свой фактор после кэрри); сумма факторов позиции — её итог
-  K.PNL_FACTORS = [['carry', 'Кэрри'], ['funding', 'Фондирование'], ['rates', 'Ставки'], ['spread', 'Спред'], ['fx', 'FX (нетто ОВП)'], ['trading', 'Сделки'], ['other', 'Прочее']];
-  K.PNL_COLORS = { carry: '#3fb67a', funding: '#d9667a', rates: '#4c9dff', spread: '#e3b341', fx: '#b48cff', trading: '#22c3d6', other: '#a0b4c8' };
+  K.tips.yield_move = 'Изменение доходности (без разложения на ставки и спред)';
+  K.PNL_FACTORS = [['carry', 'Кэрри'], ['funding', 'Фондирование'], ['rates', 'Ставки'], ['spread', 'Спред'], ['yield_move', 'Доходность (без кривой)'], ['fx', 'FX (нетто ОВП)'], ['trading', 'Сделки'], ['other', 'Прочее']];
+  K.PNL_COLORS = { carry: '#3fb67a', funding: '#d9667a', rates: '#4c9dff', spread: '#e3b341', yield_move: '#ff985e', fx: '#b48cff', trading: '#22c3d6', other: '#a0b4c8' };
+  K.hasYieldMove = (rows, value = (p, k) => p.pnl[k]) => rows.some(r => {
+    const v = value(r, 'yield_move');
+    return Number.isFinite(v) && v !== 0;
+  });
+  K.pnlFactors = (rows, value) => K.hasYieldMove(rows, value) ? K.PNL_FACTORS : K.PNL_FACTORS.filter(([k]) => k !== 'yield_move');
+  K.pnlYieldTip = y => y && Number.isFinite(y.y0_pct) && Number.isFinite(y.y1_pct)
+    ? 'Доходность для переоценки: ' + f.n(y.y0_pct, 4) + '% → ' + f.n(y.y1_pct, 4) + '% (' + f.s(y.dy_bp, 2) + ' б.п.)' +
+      (y.prev_price_date ? ' · цена D−1 от ' + f.date(y.prev_price_date) : '')
+    : '';
   const krsQuoteRisk = (M.curveUnits || {})['RUB KEY'] === 'key_rate_quote';
   K.tips.dv01 = 'Нетто DV01 ставок, тыс ₽/бп: сумма бакетов по кривым ставок (RUONIA, КС, валютные), без базиса ОФЗ и CS01.\n' +
     K.tips.ruonia + (krsQuoteRisk ? '\n' + K.tips.keyRate + ' ' + K.tips.keyRateNet : '');
@@ -2756,6 +2766,7 @@
   //        sort:[[key,dir]] (по умолчанию — строки в группах; щелчок по заголовку сортирует и группы, кроме groupBy[i].fixed), stripe(r)->color, onRow(r), rowCls(r), tools(el), maxHeight, footer:bool,
   //        groupable:[уровни] — группировка по желанию (переключатель «плоская / валюта → эмитент»); по умолчанию таблица плоская (R37),
   //        колонка: date:true — колонка-дата (в CSV дата из ISO-значения, без подписей экрана),
+  //        visibleWhen(rows) — показывать колонку по текущей выборке после фильтров,
   //        csvFmt(v, r) — значение для CSV, если экранное fmt добавляет значки и метки (иначе — fmt),
   //        csvExtra: [подписи] — колонки только для CSV сразу за этой (на экране и в раскладке их нет, #276):
   //        csvFmt тогда отдаёт массив [значение колонки, значения дополнительных] («-27 Z» → -27 и Z),
@@ -2880,7 +2891,7 @@
       const ix = c => { const i = o.indexOf(c.key); return i < 0 ? 1e6 : i; };
       return C.map((c, i) => [c, i]).sort((a, b) => (ix(a[0]) - ix(b[0])) || (a[1] - b[1])).map(x => x[0]);
     };
-    const cols = () => ordered(allCols().filter(c => !c.hidden && !hid.has(c.key)));
+    const cols = () => ordered(allCols().filter(c => !c.hidden && !hid.has(c.key) && (!c.visibleWhen || c.visibleWhen(shown))));
     // порядок всех колонок, и скрытых пользователем тоже: при переносе мышкой скрытые остаются на своих местах, вернувшаяся колонка встаёт туда же
     const fullOrder = () => ordered(allCols().filter(c => !c.hidden)).map(c => c.key);
     function setVisibleOrder(keys) {
@@ -3944,6 +3955,8 @@
       if (cpiNow != null) fields.push(['ИПЦ г/г', f.pct(cpiNow) + ' <small>' + (LH.bei && last(LH.bei) != null ? 'BEI − ИПЦ ' + f.bps((last(LH.bei) - cpiNow) * 100) + ' б.п.' : 'последний известный') + '</small>']);
     }
     const pn = p.pnl;
+    const yieldFields = K.pnlFactors([p]).filter(([k]) => k === 'yield_move').map(([k, label]) =>
+      [label, pn[k], K.tips[k] + ' · ' + K.pnlYieldTip(pn.yieldInputs)]);
     o.bd.innerHTML = '<div class="k-tags">' + [p.desk, (M.entities.find(e => e.id === p.entity) || {}).name, p.rating !== '—' ? 'рейтинг ' + K.ratingText(p.rating, p.ratingInfo) : null, p.tradedToday ? 'сделки сегодня' : null, p.offReport ? 'вне отчёта позиций' : null, p.reportedCcy || null, p.quality && p.quality !== 'exact' ? 'оценка: ' + p.quality : null].filter(t => t && t !== '—').map(t => '<span class="k-tag">' + esc(t) + '</span>').join('') + '</div>' +
       (p.notValued && p.estReason ? '<div class="k-note" style="overflow-wrap:anywhere;margin:8px 0"><b>Причина отсутствия оценки:</b> ' + esc(p.estReason) +
         // TDM#589: что сделать и где это исправить — тот же текст, что в «Чего нет в данных»
@@ -3959,7 +3972,7 @@
       (p.legs && p.legs.length ? '<div class="k-sec">Ноги сделки <span class="sp"></span><span class="mut3" style="text-transform:none;letter-spacing:0">' + p.legs.length + '</span></div>' + K.legsHtml(p) : '') +
       K.dayTradesBlock(p) +  // «Сделки за день» (TDM#726): куплено, продано, средние цены, нетто; нет сделок — блока нет
       '<div class="k-sec">PnL <span class="sp"></span><span class="mut3" style="text-transform:none;letter-spacing:0">тыс ₽</span></div>' +
-      K.pnlWhyNote(p) + K.pnlAssumeNote(p) + '<div class="k-fields">' + [['Итого день', pn.total], ['Кэрри', pn.carry, K.tips.carry], ['Фондирование', pn.funding, K.tips.funding], ['Ставки', pn.rates], ['Спред', pn.spread], ['FX', pn.fx, K.tips.fx], ['Сделки', pn.trading], ['Прочее', pn.other], ['MTD', p.pnlMtd], ['YTD', p.pnlYtd]].map(([l, v, tip]) => '<div><div class="l">' + K.hint(l, tip) + '</div><div class="v ' + f.cls(v) + '">' + (v == null ? '<span class="mut3">—</span>' : Math.abs(v) >= 1e7 ? f.mns(v, 1) + ' <small>mm ₽</small>' : f.ks(v) + ' <small>тыс ₽</small>') + '</div></div>').join('') + '</div>' + K.fundingLine(p) +
+      K.pnlWhyNote(p) + K.pnlAssumeNote(p) + '<div class="k-fields">' + [['Итого день', pn.total], ['Кэрри', pn.carry, K.tips.carry], ['Фондирование', pn.funding, K.tips.funding], ['Ставки', pn.rates], ['Спред', pn.spread], ...yieldFields, ['FX', pn.fx, K.tips.fx], ['Сделки', pn.trading], ['Прочее', pn.other], ['MTD', p.pnlMtd], ['YTD', p.pnlYtd]].map(([l, v, tip]) => '<div><div class="l">' + K.hint(l, tip) + '</div><div class="v ' + f.cls(v) + '">' + (v == null ? '<span class="mut3">—</span>' : Math.abs(v) >= 1e7 ? f.mns(v, 1) + ' <small>mm ₽</small>' : f.ks(v) + ' <small>тыс ₽</small>') + '</div></div>').join('') + '</div>' + K.fundingLine(p) +
       '<div class="k-sec">История <span class="sp"></span><span class="hunit" style="margin-right:6px"></span><span class="hseg"></span></div><div class="hchart" style="height:230px"></div><div class="hnote mut3" style="font-size:11.5px;line-height:1.45;margin:4px 0 0"></div>' +
       '<div class="k-sec">Риск по бакетам <span class="sp"></span><span class="mut3" style="text-transform:none;letter-spacing:0">тыс ₽/бп</span></div><div class="rchart" style="height:200px"></div>' +
       '<div class="k-sec">Риск по кривым и срокам <span class="sp"></span><span class="mut3" style="text-transform:none;letter-spacing:0">тыс ₽/бп · подпись — как считается</span></div>' + K.curveRiskTable(p) +
@@ -4461,13 +4474,14 @@
     wfCtx.font = px + 'px system-ui, sans-serif'; return wfCtx.measureText(String(s)).width;
   };
   K.pnlWaterfall = function (el, opt) {
-    const keys = K.PNL_FACTORS;
-    const cats = keys.map(k => k[0] === 'funding' ? 'Фондир.' : k[1]).concat(['Итого']);
-    let L, stag = false, sx = [];
+    let L, keys, cats = [], stag = false, sx = [];
     const need = () => Math.max(...cats.map(s => K.labelWidth(s, 10))) + K.WF_GAP;
-    const narrow = () => el.clientWidth > 0 && (el.clientWidth - K.WF_AXIS) / cats.length < need();
+    const narrow = () => cats.length > 0 && el.clientWidth > 0 && (el.clientWidth - K.WF_AXIS) / cats.length < need();
     const c = K.chart(el, () => {
-      L = K.list(); stag = narrow();
+      L = opt && opt.list ? opt.list : K.list();
+      keys = K.pnlFactors(L);
+      cats = keys.map(k => k[0] === 'funding' ? 'Фондир.' : k[1]).concat(['Итого']);
+      stag = narrow();
       sx = keys.map(([k]) => M.sumX(L, p => p.pnl[k]));
       const vals = sx.map(x => x.v);  // null — фактор не посчитан ни у одной позиции (#327)
       // отрезки [от, до]: стек ECharts раскладывает отрицательные значения отдельно, поэтому рисуем прямоугольники сами

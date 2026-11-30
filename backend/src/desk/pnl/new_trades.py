@@ -192,7 +192,7 @@ def _opened_today(prev: EodContext, ctx: EodContext, o: Outcome, nt: float, res:
 
 
 SCALED_FIELDS = ("v0", "v_carry", "v_roll", "v_rates", "v_spread", "v1", "received_rub", "carry", "rolldown", "rates",
-                 "spread", "other", "total", "identity_error", "rates_linear", "fx_gross", "fx_gross_cbr", "fx_funding",
+                 "spread", "yield_move", "other", "total", "identity_error", "rates_linear", "fx_gross", "fx_gross_cbr", "fx_funding",
                  "fx_funding_cbr", "fx_delta_ccy", "carry_coupon", "received_coupon_rub", "new_trades")
 """The amounts of a ``FlashPnl`` that are linear in the quantity: split between the lots by their share."""
 PREV_LINEAR = ("pv_rub", "quantity", "dv01_rub", "cs01_rub", "ofz_spr01_rub", "risk", "ofz_ruonia_risk")

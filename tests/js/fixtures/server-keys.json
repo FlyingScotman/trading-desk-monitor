@@ -106,7 +106,8 @@
   "reasonText",
   "reported",
   "rolldown",
-  "spread"
+  "spread",
+  "yieldMove"
  ],
  "extra": [
   "assumptions",
@@ -184,6 +185,7 @@
   "offer_kind",
   "ofz_basis01",
   "ofz_ruonia01",
+  "pnl",
   "pv_diff_rub",
   "quality",
   "quote",
@@ -259,6 +261,12 @@
    "pair",
    "reason",
    "text"
+  ],
+  "pnl.yield_inputs": [
+   "dy_bp",
+   "prev_price_date",
+   "y0_pct",
+   "y1_pct"
   ],
   "risk_missing": [
    "ccy",

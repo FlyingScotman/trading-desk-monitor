@@ -169,7 +169,7 @@ class DirectPnl:
 
 
 def split_fx(pnl: SimplePnl, prev: EodContext, ctx: EodContext, terms: BondTerms) -> SimplePnl:
-    """``pnl`` with the FX revaluation of a foreign-face bond in ``fx_gross`` (out of ``other``); a RUB bond as is.
+    """Separate market and CBR FX for a foreign-face bond; yield attribution already separates market FX.
     Without a rate on either date the FX part stays in ``other``, said in the note."""
     ccy = bond_currency(terms)
     if ccy == "RUB":
@@ -182,7 +182,7 @@ def split_fx(pnl: SimplePnl, prev: EodContext, ctx: EodContext, terms: BondTerms
     fx = delta * (r1[0] - r0[0])
     c0, c1 = fx_rate_cbr(prev, ccy), fx_rate_cbr(ctx, ccy)
     fx_cbr = delta * (c1[0] - c0[0]) if c0 and c1 else None
-    return replace(pnl, fx_gross=fx, other=pnl.other - fx, fx_gross_cbr=fx_cbr,
+    return replace(pnl, fx_gross=fx, other=pnl.other - (fx - pnl.fx_gross), fx_gross_cbr=fx_cbr,
                    note=f"{pnl.note}; fx_gross = FX delta D-1 {delta:,.2f} {ccy} x ({r1[0]:g} {r1[1]} - {r0[0]:g} "
                         f"{r0[1]}) ({FX_METHOD})"
                         + (f"; at CBR {c1[0]:g} - {c0[0]:g}: {fx_cbr:,.2f}" if fx_cbr is not None else ""))

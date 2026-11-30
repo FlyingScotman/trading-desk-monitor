@@ -47,7 +47,6 @@
   const M = MOCK, K = KIT, f = K.f, esc = K.esc, h = K.h;
   K.top({ title: 'C10 · PnL explain', tag: 'из чего сложился результат' });
   const page = document.getElementById('page');
-  const FAC = K.PNL_FACTORS;  // кэрри (без фондирования), фондирование (#168), ставки, спред, FX, сделки, прочее
   const FCOL = K.PNL_COLORS;
   const DIMS = [['book', 'книга', p => p.book, p => p.book + ' · ' + p.bookName], ['ccy', 'валюта', p => p.ccy, p => p.ccy], ['kind', 'тип', p => p.group + '.' + p.kind, p => p.groupLabel + ' · ' + p.kindLabel], ['issuer', 'эмитент', p => p.issuerName, p => p.issuerName]];
   let mode = 'day', dim = 'book', selDay = M.histDates.length - 1;
@@ -63,6 +62,7 @@
     const x = (v, m) => v == null ? null : v * m;
     const o = { carry: x(p.pnl.carry, DAYS_MTD), funding: x(p.pnl.funding, DAYS_MTD), trading: x(p.pnl.trading, 3) };
     const ks = ['rates', 'spread', 'fx', 'other'];
+    o.yield_move = null;  // исторический вклад доступен только из сохранённых прогонов
     // PnL дня позиции не посчитан (available: false, #332) — разложить MTD не по чему: остаток и все факторы null,
     // итог MTD (p.pnlMtd) остаётся
     if (p.pnlMtd == null || p.pnl.available === false) ks.forEach(k => o[k] = null);
@@ -82,7 +82,7 @@
   function render() {
     K.charts.slice().forEach(c => c.dispose());
     page.innerHTML = '';
-    const L = K.list(), u = U();
+    const L = K.list(), u = U(), FAC = K.pnlFactors(L, val);
     const tot = M.sum(L, p => val(p, 'total'));  // null — PnL не посчитан ни у одной позиции
 
     // ---------- панель управления + KPI ----------
@@ -93,7 +93,7 @@
     const kp = h('div', 'k-kpis');
     kp.innerHTML = K.kpi('PnL ' + (mode === 'day' ? 'дня' : 'MTD'), K.d({ title: 'PnL ' + (mode === 'day' ? 'дня' : 'MTD'), unit: u.unit, fmt: u.fmts, list: L, val: p => val(p, 'total') }, tot == null ? NA : u.big(tot)), L.length + ' позиций', mode === 'day' ? K.spark(M.hist.pnl.total.slice(-30), 70, 20) : '') +
       // фактор не посчитан ни у одной позиции — «—» и «не посчитано»; у части — сумма посчитанных и сколько без него
-      FAC.map(([k, t]) => { const x = M.sumX(L, p => val(p, k)), v = x.v; return K.kpi('<b style="color:' + FCOL[k] + '">■</b> ' + t, K.d({ title: 'PnL · ' + t, unit: u.unit, fmt: u.fmts, list: L, val: p => val(p, k) }, v == null ? NA : u.big(v)),
+      FAC.map(([k, t]) => { const x = M.sumX(L, p => val(p, k)), v = x.v; return K.kpi('<b style="color:' + FCOL[k] + '">■</b> ' + K.hint(t, K.tips[k]), K.d({ title: 'PnL · ' + t, unit: u.unit, fmt: u.fmts, list: L, val: p => val(p, k) }, v == null ? NA : u.big(v)),
         v == null ? 'не посчитано' : (tot ? Math.round(v / Math.abs(tot) * 100) + '% от |итога|' : '') + (x.miss && x.n ? (tot ? ' · ' : '') + 'без ' + x.miss + ' из ' + L.length + ' поз.' : '')); }).join('');
     page.appendChild(kp);
 
@@ -144,7 +144,7 @@
       const mxT = Math.max(1, ...rows.map(r => Math.abs(r.tot)));
       const stripe = r => dim === 'ccy' ? K.ccyColor(r.k) : dim === 'issuer' ? K.issuerColor(r.p.issuer) : dim === 'kind' ? K.kindColor[r.p.kind] : 'transparent';
       const cell = (title, list, k, max, cls) => { const v = M.sum(list, p => val(p, k)); if (v == null) return '<td class="n ' + (cls || '') + '">' + NA + '</td>'; return '<td class="n ' + (cls || '') + '" style="' + K.heat(v, max) + '">' + (Math.abs(v) < (mode === 'day' ? 500 : 5e4) ? '<span class="mut3">·</span>' : K.d({ title, unit: u.unit, fmt: u.fmts, list, val: p => val(p, k) }, u.fmt(v), '')) + '</td>'; };
-      mxb.innerHTML = '<table class="k-tbl mx" data-vk="c10-factor-matrix" data-title="PnL по факторам"><thead><tr><th></th><th>' + D[1][0].toUpperCase() + D[1].slice(1) + '</th>' + FAC.map(([k, t]) => '<th class="n">' + t + '</th>').join('') + '<th class="n">Итого</th></tr></thead><tbody>' +
+      mxb.innerHTML = '<table class="k-tbl mx" data-vk="c10-factor-matrix" data-title="PnL по факторам"><thead><tr><th></th><th>' + D[1][0].toUpperCase() + D[1].slice(1) + '</th>' + FAC.map(([k, t]) => '<th class="n">' + K.hint(t, K.tips[k]) + '</th>').join('') + '<th class="n">Итого</th></tr></thead><tbody>' +
         rows.map(r => '<tr><td class="stripe" style="background:' + stripe(r) + '"></td><td class="lbl">' + esc(r.label) + ' <span class="mut3">' + r.list.length + '</span></td>' + FAC.map(([k, t]) => cell(r.label + ' · ' + t, r.list, k, mx)).join('') + cell(r.label + ' · итог', r.list, 'total', mxT, 'tot') + '</tr>').join('') +
         '</tbody><tfoot><tr><td></td><td>Итого</td>' + FAC.map(([k, t]) => '<td class="n">' + K.d({ title: 'PnL · ' + t, unit: u.unit, fmt: u.fmts, list: L, val: p => val(p, k) }, ((v => v == null ? NA : u.fmt(v))(M.sum(L, p => val(p, k))))) + '</td>').join('') + '<td class="n tot">' + K.d({ title: 'PnL итог', unit: u.unit, fmt: u.fmts, list: L, val: p => val(p, 'total') }, tot == null ? NA : u.fmt(tot)) + '</td></tr></tfoot></table>';
       K.tableToolsAll(mxb);
@@ -185,6 +185,7 @@
     const hw = h('div', 'hist-wrap'); hp.querySelector('.bd').appendChild(hw);
     const hel = h('div', 'chart'), info = h('div', 'dayinfo'); hw.append(hel, info);
     const HP = M.hist.pnl, n = M.histDates.length;
+    const histFactors = K.pnlFactors(HP.yield_move || [], v => v);
     const monthStart = M.histDates.findIndex(d => d.slice(0, 7) === M.asOf.slice(0, 7));
     const hc = K.chart(hel, () => {
       // день не посчитан (null, #339) — накопленного за него нет: разрыв линии, в подсказке «—»; дальше сумма продолжается
@@ -198,7 +199,7 @@
         xAxis: { type: 'category', data: M.histDates, axisLabel: { formatter: f.dshort } },
         yAxis: [{ type: 'value', unit: 'mm ₽', axisLabel: { formatter: v => K.tick(v, 1e6) } }, { type: 'value', splitLine: { show: false }, axisLabel: { formatter: v => K.tick(v, 1e6), color: K.css('--warn') } }],
         dataZoom: [{ type: 'inside', start: mode === 'mtd' ? Math.max(0, (monthStart - 3) / n * 100) : 55 }],
-        series: FAC.map(([k, t]) => ({ name: t, type: 'bar', stack: 'p', data: HP[k], color: FCOL[k], barMaxWidth: 14 }))
+        series: histFactors.map(([k, t]) => ({ name: t, type: 'bar', stack: 'p', data: HP[k], color: FCOL[k], barMaxWidth: 14 }))
           .concat([{ name: 'накопл.', type: 'line', yAxisIndex: 1, data: cum.map((v, i) => lone[i] ? { value: v, symbol: 'circle', symbolSize: 8, itemStyle: { borderColor: K.css('--fg'), borderWidth: 1.5 } } : v), showSymbol: true, showAllSymbol: true, symbol: 'none', color: K.css('--warn'), lineStyle: { width: 1.6 },
             markArea: mode === 'mtd' && monthStart >= 0 ? { silent: true, itemStyle: { color: 'rgba(76,157,255,.08)' }, data: [[{ xAxis: M.histDates[monthStart] }, { xAxis: M.histDates[n - 1] }]] } : undefined },
           { name: 'итог дня', type: 'scatter', data: HP.total, symbolSize: (v, p) => p.dataIndex === selDay ? 10 : 4, color: K.css('--fg'), z: 5 }]),
@@ -206,7 +207,7 @@
     });
     function showDay(i) {
       selDay = i;
-      const parts = FAC.map(([k, t]) => [k, t, HP[k][i]]), mx = Math.max(1, ...parts.map(x => Math.abs(x[2])));
+      const parts = K.pnlFactors([HP.yield_move?.[i]], v => v).map(([k, t]) => [k, t, HP[k][i]]), mx = Math.max(1, ...parts.map(x => Math.abs(x[2])));
       const last = i === n - 1;
       info.innerHTML = '<div style="font-weight:600;margin-bottom:2px">' + f.date(M.histDates[i]) + (last ? ' · сегодня' : '') + '</div><div class="' + f.cls(HP.total[i]) + '" style="font-size:20px;font-weight:650;margin-bottom:6px">' + f.mns(HP.total[i], 2) + ' <span class="mut" style="font-size:12px">mm ₽</span></div>' +
         parts.map(([k, t, v]) => '<div class="row"><span><b style="color:' + FCOL[k] + '">■</b> ' + t + '</span>' + K.bar(v, mx) + '<span class="n ' + f.cls(v) + '">' + (v == null ? '—' : last ? K.d({ title: 'PnL дня · ' + t, unit: 'тыс ₽', fmt: f.ks, list: K.list(), val: p => p.pnl[k] }, f.mns(v, 2), f.cls(v)) : f.mns(v, 2)) + '</span></div>').join('') +
@@ -214,7 +215,7 @@
         '<div class="k-note">с начала окна: ' + f.mns(HP.total.slice(0, i + 1).some(v => v != null) ? HP.total.slice(0, i + 1).reduce((a, b) => a + (b || 0), 0) : null, 1) + ' mm ₽</div>';
     }
     showDay(selDay);
-    hc.ready(ch => ch.getZr().on('click', e => { const pt = [e.offsetX, e.offsetY]; if (!ch.containPixel('grid', pt)) return; const i = Math.round(ch.convertFromPixel({ xAxisIndex: 0 }, pt[0])); if (i >= 0 && i < n) { showDay(i); ch.setOption({ series: FAC.map(() => ({})).concat([{}, { symbolSize: (v, p) => p.dataIndex === selDay ? 10 : 4 }]) }); } }));
+    hc.ready(ch => ch.getZr().on('click', e => { const pt = [e.offsetX, e.offsetY]; if (!ch.containPixel('grid', pt)) return; const i = Math.round(ch.convertFromPixel({ xAxisIndex: 0 }, pt[0])); if (i >= 0 && i < n) { showDay(i); ch.setOption({ series: histFactors.map(() => ({})).concat([{}, { symbolSize: (v, p) => p.dataIndex === selDay ? 10 : 4 }]) }); } }));
 
     // ---------- прочее ----------
     // формат чисел колонок PnL (TDM#789): день — ключ «PnL дня» таблиц позиций (тыс ₽), MTD — «PnL MTD» (mm ₽); «+» у положительных — как было

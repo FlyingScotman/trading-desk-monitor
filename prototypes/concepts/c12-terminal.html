@@ -215,7 +215,7 @@ body { font-family: var(--mono); font-size: 12.5px; }
     { label: 'DV01', unit: 'тыс ₽/бп', val: 'dv01', neutral: 1 }, { label: 'RUONIA', unit: 'тыс ₽/бп', val: p => p.dv01ByCurve['RUB RUONIA'], neutral: 1 }, { label: 'КС', unit: 'тыс ₽/бп', val: p => p.dv01ByCurve['RUB KEY'], neutral: 1 },
     { label: 'Базис ОФЗ', unit: 'тыс ₽/бп', val: 'basis01', neutral: 1 }, { label: 'CS01', unit: 'тыс ₽/бп', val: 'cs01', neutral: 1 }, { label: 'MV, mm ₽', unit: 'mm ₽', fmt: v => f.mn(v, 0), val: p => M.deal(p) ? 0 : p.mv, neutral: 1 },
   ];
-  const PNL_COLS = [['total', 'Итого']].concat(K.PNL_FACTORS).map(([k, l]) => ({ label: l, unit: 'тыс ₽', fmt: f.k, val: p => p.pnl[k], nullable: k === 'funding' }));
+  const pnlCols = L => [['total', 'Итого']].concat(K.pnlFactors(L)).map(([k, l]) => ({ label: l, unit: 'тыс ₽', fmt: f.k, val: p => p.pnl[k], nullable: k === 'funding' || k === 'yield_move' }));
 
   function run(o, bd) {
     if (!o.verb) { bd.innerHTML = '<span class="err">не понял «' + esc(o.raw) + '».</span> Похожие: ' + SUGGEST.filter(s => s[0] === (o.raw[0] || '').toLowerCase()).slice(0, 6).map(s => '<a href="#" data-run="' + esc(s) + '">' + esc(s) + '</a>').join(' · ') + ' · <a href="#" data-run="help">help</a>'; return 'ошибка'; }
@@ -267,21 +267,21 @@ body { font-family: var(--mono); font-size: 12.5px; }
       case 'pnl': {
         let L = K.list(); if (o.ccy) L = L.filter(p => p.ccy === o.ccy);
         if (o.flags.hist) {
-          const keys = K.PNL_FACTORS.map(x => x[0]), names = Object.fromEntries(K.PNL_FACTORS);
-          K.chart(ch(bd, 300), () => ({ grid: { left: 6, right: 10, top: 28, bottom: 4, containLabel: true }, legend: { top: 0 }, tooltip: { trigger: 'axis', valueFormatter: v => v == null ? '—' : f.mns(v, 2) }, xAxis: { type: 'category', data: M.histDates, axisLabel: { formatter: f.dshort } }, yAxis: { type: 'value', unit: 'mm ₽', axisLabel: { formatter: v => K.tick(v, 1e6) } }, dataZoom: [{ type: 'inside', start: 50 }], series: keys.map(k => ({ name: names[k], type: 'bar', stack: 'p', data: M.hist.pnl[k], itemStyle: { color: K.PNL_COLORS[k] } })).concat([{ name: 'Итого', type: 'line', data: M.hist.pnl.total, showSymbol: false, color: css('--fg') }]) }));
+          const factors = K.pnlFactors(M.hist.pnl.yield_move || [], v => v);
+          K.chart(ch(bd, 300), () => ({ grid: { left: 6, right: 10, top: 28, bottom: 4, containLabel: true }, legend: { top: 0 }, tooltip: { trigger: 'axis', valueFormatter: v => v == null ? '—' : f.mns(v, 2) }, xAxis: { type: 'category', data: M.histDates, axisLabel: { formatter: f.dshort } }, yAxis: { type: 'value', unit: 'mm ₽', axisLabel: { formatter: v => K.tick(v, 1e6) } }, dataZoom: [{ type: 'inside', start: 50 }], series: factors.map(([k, label]) => ({ name: label, type: 'bar', stack: 'p', data: M.hist.pnl[k], itemStyle: { color: K.PNL_COLORS[k] } })).concat([{ name: 'Итого', type: 'line', data: M.hist.pnl.total, showSymbol: false, color: css('--fg') }]) }));
           return 'PnL за 130 дней, mm ₽ (по всему деску)';
         }
         if (o.flags.top || o.n) {
           const n = o.n || 10, T = L.slice().sort((a, b) => Math.abs(b.pnl.total) - Math.abs(a.pnl.total)).slice(0, n);
           const pc = (key, label) => ({ key: 'p' + key, label, num: true, val: r => r.pnl[key], fmt: v => v == null ? '—' : f.k(v), cls: f.cls, title: K.tips[key], tip: !!K.tips[key] });
-          K.table(bd, { viewKey: 'c12-pnl-top', rows: T, search: false, footer: false, stripe: r => K.issuerColor(r.issuer), columns: K.cols(['name', ccyCol, 'issuer', 'book', pc('total', 'Итого'), pc('carry', 'Кэрри'), pc('funding', 'Фондирование'), pc('rates', 'Ставки'), pc('spread', 'Спред'), pc('fx', 'FX'), pc('trading', 'Сделки'), pc('other', 'Прочее')]) });
+          K.table(bd, { viewKey: 'c12-pnl-top', rows: T, search: false, footer: false, stripe: r => K.issuerColor(r.issuer), columns: K.cols(['name', ccyCol, 'issuer', 'book', pc('total', 'Итого'), pc('carry', 'Кэрри'), pc('funding', 'Фондирование'), pc('rates', 'Ставки'), pc('spread', 'Спред'), ...K.pnlFactors(T).slice(4).map(([k, l]) => pc(k, k === 'fx' ? 'FX' : l))]) });
           return 'топ-' + n + ' вкладов в PnL дня, тыс ₽';
         }
-        if (o.dim) { bd.innerHTML = sumLine(L); const e = K.h('div'); bd.appendChild(e); dimTable(e, L, o.dim, PNL_COLS); return 'PnL дня по разрезу «' + (DIM_DEF[o.dim] || [o.dim])[0] + '», тыс ₽'; }
+        if (o.dim) { bd.innerHTML = sumLine(L); const e = K.h('div'); bd.appendChild(e); dimTable(e, L, o.dim, pnlCols(L)); return 'PnL дня по разрезу «' + (DIM_DEF[o.dim] || [o.dim])[0] + '», тыс ₽'; }
         bd.innerHTML = sumLine(L);
         const row = K.h('div', 'row2'); bd.appendChild(row); const a = K.h('div'), b = K.h('div'); row.append(a, b);
-        K.pnlWaterfall(ch(a, 260));
-        dimTable(b, L, 'book', PNL_COLS.slice(0, 4));
+        K.pnlWaterfall(ch(a, 260), { list: L });
+        dimTable(b, L, 'book', pnlCols(L).slice(0, 4));
         return 'PnL дня: водопад факторов и книги';
       }
       case 'cal': {

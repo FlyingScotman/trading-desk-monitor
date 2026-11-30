@@ -112,7 +112,7 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
   const evName = { put: 'пут', call: 'колл', mat: 'погаш' };
   // «—» без PnL: причина сервера в подсказке (#31: смена кривой дисконтирования — с кривыми вчера и сегодня)
   const pnlNa = r => '<span class="mut3"' + (K.pnlWhy(r) ? ' title="' + esc('нет PnL: ' + K.pnlWhy(r)) + '"' : '') + '>—</span>';
-  const pnlCol = (key, label, k, tip) => ({ label, num: true, nullable: k === 'funding', val: r => r.pnl[k], fmt: (v, r) => v == null ? pnlNa(r) : '<span class="' + f.cls(v) + '">' + f.k(v) + '</span>', sum: r => r.pnl[k], unit: 'тыс ₽', sfmt: f.k, title: tip ? 'тыс ₽. ' + tip : 'тыс ₽', tip: !!tip });
+  const pnlCol = (key, label, k, tip) => ({ label, num: true, nullable: k === 'funding' || k === 'yield_move', val: r => r.pnl[k], fmt: (v, r) => v == null ? pnlNa(r) : '<span class="' + f.cls(v) + '">' + f.k(v) + '</span>', sum: r => r.pnl[k], unit: 'тыс ₽', sfmt: f.k, title: tip ? 'тыс ₽. ' + tip : 'тыс ₽', tip: !!tip });
   const MTD_TIP = 'Только позиции текущего прогона. Позиции, закрытые раньше в периоде, есть в итоге MTD / YTD шапки и в «PnL за период» (C19), в таблицу не входят.';
   const C = {
     // сделки дня позиции (TDM#585): число сделок прогона, щелчок — эти сделки на C20
@@ -163,7 +163,7 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
     fund: { label: 'Фонд.', num: true, val: r => r.fundRate, fmt: v => v == null ? '<span class="mut3">—</span>' : f.pct(v), title: 'ставка фондирования, % годовых. ' + K.tips.fundRate.trim() },
     carry: { label: 'Кэрри/д', num: true, nf: K.NF.carry, val: r => r.carryDay, fmt: v => '<span class="' + f.cls(v) + '">' + K.nfNum('carry', v) + '</span>', sum: r => r.carryDay, unit: 'тыс ₽', sfmt: K.nfFn('carry'), title: 'тыс ₽ в день. ' + K.tips.carry, titleFn: u => u + ' в день. ' + K.tips.carry, tip: true },
     funding: { label: 'Фондир./д', num: true, nullable: true, nf: K.NF.funding, val: r => r.fundingDay, fmt: v => v == null ? '<span class="mut3">—</span>' : '<span class="' + f.cls(v) + '">' + K.nfNum('funding', v) + '</span>', sum: r => r.fundingDay, unit: 'тыс ₽', sfmt: K.nfFn('funding'), title: 'Фондирование, тыс ₽ в день. ' + K.tips.funding, titleFn: u => 'Фондирование, ' + u + ' в день. ' + K.tips.funding, tip: true },
-    pc: pnlCol('pc', 'Кэрри', 'carry', K.tips.carry), pfu: pnlCol('pfu', 'Фондирование', 'funding', K.tips.funding), pr: pnlCol('pr', 'Ставки', 'rates'), ps: pnlCol('ps', 'Спред', 'spread'), pf: pnlCol('pf', 'FX', 'fx'), pt: pnlCol('pt', 'Сделки', 'trading'), po: pnlCol('po', 'Прочее', 'other'),
+    pc: pnlCol('pc', 'Кэрри', 'carry', K.tips.carry), pfu: pnlCol('pfu', 'Фондирование', 'funding', K.tips.funding), pr: pnlCol('pr', 'Ставки', 'rates'), ps: pnlCol('ps', 'Спред', 'spread'), py: pnlCol('py', 'Доходность (без кривой)', 'yield_move', K.tips.yield_move), pf: pnlCol('pf', 'FX', 'fx'), pt: pnlCol('pt', 'Сделки', 'trading'), po: pnlCol('po', 'Прочее', 'other'),
     pnl: { label: 'PnL дня', num: true, nf: K.NF.pnl, val: r => r.pnl.total, fmt: (v, r) => v == null ? pnlNa(r) : '<b class="' + f.cls(v) + '">' + K.nfNum('pnl', v) + '</b>' + K.pnlAssumeMark(r), sum: r => r.pnl.total, unit: 'тыс ₽', sfmt: K.nfFn('pnl'), title: 'тыс ₽', titleFn: u => u },
     pnlMtd: { label: 'MTD', num: true, nf: K.NF.pnlMtd, val: r => r.pnlMtd, fmt: v => '<span class="' + f.cls(v) + '">' + K.nfNum('pnlMtd', v) + '</span>', sum: r => r.pnlMtd, unit: 'mm ₽', sfmt: K.nfFn('pnlMtd'), title: 'mm ₽. ' + MTD_TIP, titleFn: u => u + '. ' + MTD_TIP },
     pnlYtd: { label: 'YTD', num: true, val: r => r.pnlYtd, fmt: v => '<span class="' + f.cls(v) + '">' + f.mn(v, 1) + '</span>', sum: r => r.pnlYtd, unit: 'mm ₽', sfmt: v => f.mn(v, 1), title: 'mm ₽. Только позиции текущего прогона. Позиции, закрытые раньше в периоде, есть в итоге MTD / YTD шапки и в «PnL за период» (C19), в таблицу не входят.' },
@@ -176,7 +176,7 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
     ['base', 'Базовый', ['name', 'nameShort', 'ccy', 'issuer', 'kind', 'book', 'coupon', 'offer', 'offerKind', 'maturity', 'event', 'notional', 'tradeDay', 'posDelta', 'price', 'ytm', 'spread', 'zkbd', 'zdisc', 'dv01', 'cs01', 'spark', 'isin']],
     ['risk', 'Риск', ['name', 'ccy', 'issuer', 'kind', 'book', 'event', 'tenor', 'notional', 'tradeDay', 'posDelta', 'mv', 'dur', 'dv01', 'cs01', 'basis01', 'ofzSpr01', 'carry', 'funding']],
     ['px', 'Цены и спреды', ['name', 'ccy', 'issuer', 'kind', 'coupon', 'event', 'price', 'chg', 'bidask', 'spark', 'ytm', 'spread', 'zkbd', 'zdisc', 'gspread', 'dur']],
-    ['pnl', 'Кэрри и PnL', ['name', 'ccy', 'issuer', 'book', 'tradeDay', 'coupon', 'curCpn', 'fund', 'carry', 'funding', 'pc', 'pfu', 'pr', 'ps', 'pf', 'pt', 'po', 'pnl', 'pnlMtd', 'pnlYtd']],
+    ['pnl', 'Кэрри и PnL', ['name', 'ccy', 'issuer', 'book', 'tradeDay', 'coupon', 'curCpn', 'fund', 'carry', 'funding', 'pc', 'pfu', 'pr', 'ps', 'py', 'pf', 'pt', 'po', 'pnl', 'pnlMtd', 'pnlYtd']],
     ['stat', 'Статика', ['name', 'short', 'nameShort', 'isin', 'issuer', 'issuerFull', 'ccy', 'kind', 'rating', 'sector', 'coupon', 'offer', 'offerKind', 'maturity', 'tenor', 'book', 'entity', 'desk']],
     ['all', 'Всё', ['name', 'short', 'nameShort', 'isin', 'ccy', 'issuer', 'kind', 'book', 'rating', 'coupon', 'curCpn', 'offer', 'offerKind', 'maturity', 'event', 'tenor', 'notional', 'tradeDay', 'posDelta', 'mv', 'price', 'chg', 'spark', 'ytm', 'spread', 'zkbd', 'zdisc', 'gspread', 'dur', 'dv01', 'cs01', 'basis01', 'ofzSpr01', 'carry', 'funding', 'pnl', 'pnlMtd', 'pnlYtd']],
   ];
@@ -253,7 +253,7 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
   }
   function renderBody() {
     if (win) { win.destroy(); win = null; }
-    const L = rows(), CL = cols(), G = GROUPS[st.grouping] || [];
+    const L = rows(), showYield = K.hasYieldMove(L), CL = cols().filter(c => c.key !== 'py' || showYield), G = GROUPS[st.grouping] || [];
     pnlMax = Math.max(1, ...L.map(p => Math.abs(p.pnl.total)));
     visible = []; idxOf = new Map(); top0 = [];
     const firstSum = CL.findIndex(c => c.sum), span = firstSum < 0 ? CL.length : Math.max(1, firstSum);
@@ -439,7 +439,7 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
     $('.cd-fields').innerHTML = K.curveProxyNote(p) + K.fieldsHtml(F) +
       (p.legs && p.legs.length ? '<div class="k-sec">Ноги сделки</div>' + K.legsHtml(p) : '') + K.dayTradesBlock(p);  // «Сделки за день» (TDM#726)
     // PnL
-    const pn = p.pnl, parts = K.PNL_FACTORS.map(([k, l]) => [l + (k === 'fx' && pn.fxPartial ? ' · неполный' : ''), pn[k], k === 'fx' && pn.fxPartial ? K.tips[k] + ' Здесь посчитана одна из двух частей (FX бумаги или её валютного фондирования).' : K.tips[k]]);
+    const pn = p.pnl, parts = K.pnlFactors([p]).map(([k, l]) => [l + (k === 'fx' && pn.fxPartial ? ' · неполный' : ''), pn[k], k === 'fx' && pn.fxPartial ? K.tips[k] + ' Здесь посчитана одна из двух частей (FX бумаги или её валютного фондирования).' : k === 'yield_move' ? K.tips[k] + ' · ' + K.pnlYieldTip(pn.yieldInputs) : K.tips[k]]);
     const mx = Math.max(1, ...parts.map(x => Math.abs(x[1] || 0)));
     $('.cd-pnl').innerHTML = (K.pnlAssumed(p) ? '<span class="pnl-assume" style="grid-column:1/-1;overflow-wrap:anywhere;color:var(--warn);font-size:11.5px"><b>PnL на допущении:</b> ' + esc(K.pnlAssumed(p)) + '</span>' : '') + (K.pnlWhy(p) ? '<span class="pnl-why" style="grid-column:1/-1;overflow-wrap:anywhere;color:var(--fg-3);font-size:11.5px"><b>Нет PnL:</b> ' + esc(K.pnlWhy(p)) + '</span>' : '') + parts.map(([l, v, tip]) => '<span class="mut">' + K.hint(l, tip) + '</span>' + K.bar(v || 0, mx) + '<span class="n ' + f.cls(v) + '">' + (v == null ? '—' : f.ks(v)) + '</span>').join('') +
       '<span class="tot">Итого</span><span class="tot mut3" style="font-size:11px">MTD ' + f.mns(p.pnlMtd, 1) + ' mm ₽ · YTD ' + f.mns(p.pnlYtd, 1) + ' mm ₽</span><span class="n tot ' + f.cls(pn.total) + '">' + f.ks(pn.total) + '</span>';

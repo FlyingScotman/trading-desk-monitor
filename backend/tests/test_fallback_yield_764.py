@@ -147,8 +147,7 @@ def test_the_core_rejects_a_schedule_that_exceeds_the_face_and_the_ladder_follow
 
 
 def test_a_foreign_bonds_pnl_has_no_carry_and_the_total_does_not_move(ctx, exact):
-    """``yield_pnl`` carries at the D-1 ytm_pct; a bond without one has none: the whole PnL of the day is in other (the
-    dirty price move), as for a RUB bond, the total is the same as with a yield."""
+    """A broken schedule leaves the price move in other and preserves the total."""
     o, bd = exact[AMORT], ctx.business_date
 
     def pair(**kw):
@@ -158,8 +157,9 @@ def test_a_foreign_bonds_pnl_has_no_carry_and_the_total_does_not_move(ctx, exact
         return yield_pnl(prev, cur, o.terms, ctx, ctx)
 
     broken, plain = pair(), pair(labelled=False)
-    assert plain.method == "desk-flash-yield-v1" and plain.carry != 0.0
+    assert plain.method == "desk-flash-yield-v2" and plain.carry != 0.0 and plain.yield_move != 0.0
     assert broken.method == METHOD and broken.carry == 0.0 and broken.other == pytest.approx(broken.total)
+    assert broken.yield_move is None
     assert broken.total == pytest.approx(plain.total) and broken.v0 == pytest.approx(plain.v0)
 
 

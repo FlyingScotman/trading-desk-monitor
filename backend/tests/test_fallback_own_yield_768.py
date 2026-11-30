@@ -408,14 +408,14 @@ def test_a_rouble_bond_with_its_curve_says_the_source_fields_are_the_reason(ctx,
 
 
 def test_the_flash_carry_of_the_bond_is_at_its_own_yield(ctx, exact):
-    """``yield_pnl`` carries a foreign bond at its D-1 ``ytm_pct``: the monitor's own now, so RUS-30 has a carry."""
+    """A bond with a corrected schedule gets carry and a yield move from its own flows."""
     bd = ctx.business_date
     out = _rus30(exact[AMORT])
     cur = approximate(ctx, out, Q, _fb(ctx))
     prev = replace(cur, valuation_date=bd - timedelta(1), settlement=bd - timedelta(1), dirty_rub=cur.dirty_rub * 0.998,
                    pv_rub=cur.pv_rub * 0.998)
     p = yield_pnl(prev, cur, out.terms, ctx, ctx)
-    assert p.method == "desk-flash-yield-v1" and p.carry != 0.0
+    assert p.method == "desk-flash-yield-v2" and p.carry != 0.0 and p.yield_move != 0.0
 
 
 def test_the_row_has_the_yield_and_the_risk_and_is_not_in_the_list_of_those_without(ctx, exact):

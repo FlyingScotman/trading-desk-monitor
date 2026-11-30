@@ -80,11 +80,9 @@ and the assumptions say so (``OWN_ANALYTICS_TEXT``). Without them (a broken sche
 reproduces) the bond has no yield, duration or risk, with its reason (``BROKEN_SCHEDULE_TEXT``): no figure of MOEX's, no
 close yield, no time to the horizon in their place.
 
-Flash PnL of a position not valued by core on either date (``by_core``; a rung core valued at its price takes the exact
-steps, ``pnl.flash``): ``simple_pnl``, q * (dirty_D - dirty_D-1) + received, all in ``other``, its reason in
-``other_reason`` (``orchestrator.attach_pnl``, ``pnl.reasons``). No decomposition is faked: only a foreign-face bond
-priced on both dates gets its carry at its own yield (``yield_pnl``, batch 1 item 5), and its FX revaluation goes to
-``fx_gross`` (``pnl.direct``).
+When curve flash is unavailable, ``yield_pnl`` reprices the previous fixed cashflows at both yields from market
+prices, separating carry and yield movement. ``simple_pnl`` records the dirty price move and payments in ``other``
+when yield attribution is unavailable. ``pnl.direct.split_fx`` separates the FX revaluation.
 """
 
 from __future__ import annotations
@@ -108,7 +106,9 @@ from rub_fixed_income import (
     BondRiskEngine,
     BondRiskRequest,
     CoreRejection,
+    Instrument,
     PerpetualTail,
+    YieldConvention,
     YieldRequest,
     bond_duration,
     kbd_effective_yield,
@@ -116,6 +116,7 @@ from rub_fixed_income import (
     perpetual_yield,
     solve_effective_annual_yield,
 )
+from rub_fixed_income.perpetual import tail_pv_at_yield
 
 from ..curves.rates import KEY_RATE_CURVE_ID
 from ..marketdata.adapter import (
@@ -129,7 +130,7 @@ from ..marketdata.adapter import (
     settlement_currency,
 )
 from ..pnl.flash import FlashPnl, NoPnl
-from ..pnl.reasons import YIELD_NO_CURVE, other_reason
+from ..pnl.reasons import YIELD_RESIDUAL, YIELD_SCHEDULE_CHANGE, YIELD_STALE_PRICE, other_reason
 from .bonds import (
     OFZ_KBD_CLASSES,
     PRICE_BASIS_ORDER,
@@ -139,6 +140,7 @@ from .bonds import (
     SPREAD_CONVENTION,
     BondRequest,
     BondValuation,
+    FixedSchedule,
     Rejected,
     bond_request,
     ccy_curve,
@@ -449,11 +451,14 @@ def carry_price(src: BondValuation, terms: BondTerms, ctx: EodContext, d: date, 
                    dirty_rub=dirty, pv_rub=dirty * q)
 
 
-def _schedule(t: BondTerms, d: date) -> tuple[Any, tuple[BondCashflow, ...], Any, PerpetualTail | None] | None:
+YieldSchedule = tuple[FixedSchedule, tuple[BondCashflow, ...], Instrument, PerpetualTail | None]
+
+
+def _schedule(t: BondTerms, d: date, *, require_curve_currency: bool = True) -> YieldSchedule | None:
     """Fixed-coupon schedule to the horizon (as ``valuation.bonds`` builds it), its flows, the core instrument and a
     never-called perpetual's tail (core ``perpetual_tail``, TDM#35; None for a dated bond), or None."""
     try:
-        s = fixed_schedule(t, d)
+        s = fixed_schedule(t, d, require_curve_currency=require_curve_currency)
         if s.floater is not None:
             return None
         inst = core_instrument(t, d, s.horizon_date, s.offer, coupons=s.coupons)
@@ -535,6 +540,7 @@ ANALYTICS_READ = ("effective_yield_pct", "yield_close_pct", "duration_days")
 """The ``source_analytics`` fields of MOEX the ladder reads (``_yield``, the duration estimate)."""
 SCHEDULE_LABEL_CODES = {ROUNDED_LABEL: "bond_redemptions_rounded", REDEMPTIONS_LABEL: "bond_redemptions_label"}
 """The more specific label first: the hub's contract 1.10 puts ``ROUNDED_LABEL`` on a bond together with ``REDEMPTIONS_LABEL``."""
+BROKEN_SCHEDULE_CODES = frozenset((*SCHEDULE_LABEL_CODES.values(), "bond_redemptions_incomplete"))
 
 
 def broken_schedule(t: BondTerms, reason: str | None) -> str | None:
@@ -591,7 +597,15 @@ class OwnAnalytics:
     """The notes of the schedule the flows come from (``FixedSchedule.assumptions``: coupons computed from a rate)."""
 
 
-def own_analytics(sched: tuple[Any, tuple[BondCashflow, ...], Any, PerpetualTail | None], settlement: date,
+def price_at_yield(flows: tuple[BondCashflow, ...], on: date, effective_yield: float,
+                   convention: YieldConvention, tail: PerpetualTail | None = None) -> float:
+    """Dirty price in face currency from flows after ``on``, at an effective annual yield in decimal units."""
+    pv = math.fsum(f.amount / (1.0 + effective_yield) ** convention.day_count.year_fraction(on, f.payment_date)
+                   for f in flows if f.payment_date > on)
+    return pv if tail is None else pv + tail_pv_at_yield(tail, on, effective_yield, convention)
+
+
+def own_analytics(sched: YieldSchedule, settlement: date,
                   dirty_face: float, face: float) -> OwnAnalytics | OwnFailure:
     """The effective annual yield and the Macaulay and modified durations of a bond from its remaining flows
     (``_schedule``) and its dirty price in its face currency (``dirty_face``), with core's own functions, in the bond's yield
@@ -1036,15 +1050,16 @@ def par_proxy(ctx: EodContext, outcome: Outcome, quantity: float, note: str) -> 
 
 @dataclass(frozen=True)
 class SimplePnl(FlashPnl):
-    """Flash PnL without decomposition: everything in ``other`` (``flag``: a model price on either side)."""
+    """PnL from the stored valuations, with yield attribution when available."""
 
     note: str = ""
     method: str = METHOD
-    """``METHOD``, or ``YIELD_METHOD`` with a foreign bond's carry at its yield (``yield_pnl``)."""
+    yield_inputs: dict[str, Any] = field(default_factory=dict, compare=False)
 
     def extra(self) -> dict[str, Any]:
         return {"method": self.method, "prev_date": self.prev_date.isoformat(), "received_rub": self.received_rub,
-                "total": self.total, "note": self.note, **self.tags()}
+                "total": self.total, "note": self.note,
+                **({"yield_inputs": self.yield_inputs} if self.yield_inputs else {}), **self.tags()}
 
 
 def received_per_bond(t: BondTerms, d0: date, d1: date) -> float | None:
@@ -1054,39 +1069,96 @@ def received_per_bond(t: BondTerms, d0: date, d1: date) -> float | None:
     return None if any(a is None for a in amounts) else float(sum(amounts))  # type: ignore[arg-type]
 
 
-YIELD_METHOD = "desk-flash-yield-v1"
-YIELD_QUALITIES = ("market_value", "stale_price")
-"""The rungs with a price of the bond's own (today's or its last), so a yield to carry it at."""
+YIELD_METHOD = "desk-flash-yield-v2"
+YIELD_QUALITIES = ("exact", "assumed", "market_value", "stale_price")
+"""Valuations at a market price. Core's model-priced valuations keep their ``model_price`` quality."""
 
 
 def yield_pnl(prev: BondValuation, cur: BondValuation, terms: BondTerms, prev_ctx: EodContext,
-              ctx: EodContext) -> SimplePnl:
-    """``simple_pnl``, with the carry of a foreign-face bond on the price ladder on both dates without a curve
-    of its currency: the D-1 PV in
-    its currency x ((1 + y)^(days / 365) - 1) at its D-1 yield (``ytm_pct``: the monitor's own from the price and the
-    flows, ``own_analytics``, TDM#619, never MOEX's; the coupon income and the pull to the price at an unchanged yield), at
-    today's market rate, goes from ``other`` to ``carry``. A bond core valued at its last price (``at_last_price``) has the
-    exact steps, not this. A bond
-    without a yield (a broken redemption schedule, TDM#764: ``ytm_pct`` is NaN) has no carry: ``simple_pnl`` as is, all
-    in ``other``. Without a curve
-    the yield move is not split between rates and spread: it stays in ``other`` with the prints, and
-    ``pnl.direct.split_fx`` then takes the FX revaluation out of ``other``. A RUB bond, a model price or a par proxy:
-    ``simple_pnl`` as is."""
+              ctx: EodContext, *, prev_terms: BondTerms | None = None) -> SimplePnl:
+    """Reprice D-1 flows on D at the yields implied by the two dirty prices, each on its own schedule.
+
+    Carry includes the D-1 schedule's payments in (D-1, D]. The residual is the difference between today's price
+    and the old schedule at today's yield, plus revisions to payments. FX uses the D-1 market value in face currency.
+    """
     pnl = simple_pnl(prev, cur, terms, ctx)
+    old_terms = prev_terms if prev_terms is not None else terms
     ccy = bond_currency(terms)
-    y = prev.ytm_pct
-    if ccy == "RUB" or prev.quality not in YIELD_QUALITIES or cur.quality not in YIELD_QUALITIES \
-            or y is None or not math.isfinite(y) or y <= -100:
+    if (prev.quality not in YIELD_QUALITIES or cur.quality not in YIELD_QUALITIES
+            or MODEL_BASIS in pnl.price_basis or bond_currency(old_terms) != ccy
+            or prev.floater is not None or cur.floater is not None
+            or broken_schedule(old_terms, None) or broken_schedule(terms, None)
+            or any((v.extra.get("risk_missing") or {}).get("reason") in BROKEN_SCHEDULE_CODES for v in (prev, cur))):
         return pnl
     r0, r1 = fx_rate(prev_ctx, ccy), fx_rate(ctx, ccy)
-    if r0 is None or r1 is None:
+    if r0 is None or r1 is None or not all(math.isfinite(r) and r > 0 for r in (r0[0], r1[0])):
         return pnl
-    days = (cur.valuation_date - prev.valuation_date).days
-    carry = pnl.v0 / r0[0] * ((1 + y / 100) ** (days / 365) - 1) * r1[0]
-    return replace(pnl, carry=carry, other=pnl.other - carry, v_carry=pnl.v0 + carry, method=YIELD_METHOD,
-                   other_reason=other_reason(YIELD_NO_CURVE, f"no {ccy} curve: the yield move stays in other", ccy=ccy),
-                   note=f"{pnl.note}; carry = PV D-1 {pnl.v0 / r0[0]:,.2f} {ccy} x ((1 + {y:g} %)^({days}/365) - 1) "
-                        f"x {r1[0]:g} (no {ccy} curve: the yield move stays in other)")
+    d0, d1 = prev.valuation_date, cur.valuation_date
+    f0, f1 = (_schedule(t, d, require_curve_currency=False) for t, d in ((old_terms, d0), (terms, d1)))
+    for sched in (f0, f1):
+        if sched is None or any(c.status in ("unknown", "assumed", "projected_by_moex") for c in sched[0].coupons):
+            return pnl
+    assert f0 is not None and f1 is not None
+    p0, p1 = prev.dirty_rub / r0[0], cur.dirty_rub / r1[0]
+    face0, face1 = prev.face_rub / r0[0], cur.face_rub / r1[0]
+    a0 = own_analytics(f0, d0, p0, face0)
+    if isinstance(a0, OwnFailure):
+        return pnl
+    stale = cur.quality == "stale_price"
+    if stale:
+        if not math.isclose(face1, f1[0].current_face, rel_tol=1e-6, abs_tol=1e-9):
+            return pnl
+        a1 = a0
+    else:
+        a1 = own_analytics(f1, d1, p1, face1)
+        if isinstance(a1, OwnFailure):
+            return pnl
+    y0, y1 = a0.yield_pct, a1.yield_pct
+    _, old_flows, inst, tail = f0
+    conv = inst.yield_convention
+    try:
+        pv0 = price_at_yield(old_flows, d1, y0 / 100, conv, tail)
+        pv1 = pv0 if stale else price_at_yield(old_flows, d1, y1 / 100, conv, tail)
+    except (ValueError, ArithmeticError, CoreRejection):
+        return pnl
+    if not all(math.isfinite(pv) for pv in (pv0, pv1)):
+        return pnl
+    recv0 = math.fsum(f.amount for f in old_flows if d0 < f.payment_date <= d1)
+    if tail is not None:
+        k = 1
+        while tail.payment_date(k) <= d1:
+            recv0 += tail.coupon
+            k += 1
+    recv_terms = received_per_bond(terms, d0, d1)
+    assert recv_terms is not None  # simple_pnl rejects missing payments
+    scale = pnl.quantity * r1[0]
+    carry = scale * math.fsum((pv0, recv0, -p0))
+    move = scale * (pv1 - pv0)
+    price_residual = scale * (p1 - pv1)
+    payment_residual = pnl.received_rub - scale * recv0
+    fx = pnl.v0 / r0[0] * (r1[0] - r0[0])
+    other = price_residual + payment_residual
+    reason = None
+    if stale:
+        reason = other_reason(YIELD_STALE_PRICE, "цена не обновлялась, доходность для переоценки сохранена")
+    elif (tuple(f for f in old_flows if f.payment_date > d1) != f1[1] or tail != f1[3]
+          or conv != f1[2].yield_convention or not math.isclose(recv_terms, recv0, rel_tol=1e-12, abs_tol=1e-12)):
+        reason = other_reason(YIELD_SCHEDULE_CHANGE, "изменились будущие потоки, конвенция доходности или выплаты")
+    elif other != 0.0:
+        reason = other_reason(YIELD_RESIDUAL)
+    inputs = {"y0_pct": y0, "y1_pct": y1, "dy_bp": (y1 - y0) * 100}
+    note = "переоценка потоков D-1 по доходности, кэрри по доходности D-1"
+    if stale:
+        note += ", цена не обновлялась"
+    if prev.quality == "stale_price":
+        last = next((m[1] for a in prev.assumptions if (m := STALE_NOTE_DATE.search(a))), None)
+        if last is not None:
+            inputs["prev_price_date"] = last
+            note += f", цена D-1 от {last}"
+    v_carry = pnl.v0 + carry
+    return replace(pnl, carry=carry, yield_move=move, other=other, fx_gross=fx, v_carry=v_carry, v_roll=v_carry,
+                   v_rates=v_carry, v_spread=v_carry, method=YIELD_METHOD, other_reason=reason, note=note,
+                   identity_error=math.fsum((carry, move, other, fx, -pnl.total)), yield_inputs=inputs)
 
 
 def simple_pnl(prev: BondValuation, cur: BondValuation, terms: BondTerms, ctx: EodContext) -> SimplePnl:
