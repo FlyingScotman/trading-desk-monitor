@@ -144,10 +144,10 @@ def test_usd_bond_without_a_curve_gets_its_yield_carry(two_dates):
     o = out[USD_BOND]
     assert o.valuation.quality == "market_value"
     p = o.pnl
-    assert p.extra()["method"] == "desk-flash-yield-v1" and METHOD_TEXT["desk-flash-yield-v1"]
+    assert p.extra()["method"] == "desk-flash-yield-v2" and METHOD_TEXT[p.extra()["method"]]
     (po,) = value(prev, [(USD_BOND, 1000.0)])
     y, days = po.valuation.ytm_pct, 1
     assert p.carry > 0 and p.carry == pytest.approx(p.v0 * ((1 + y / 100) ** (days / 365) - 1) * float(FX_MOVE), rel=1e-6)
     assert p.rates == 0.0 and p.spread == 0.0 and p.fx_gross > 0
-    assert p.carry + p.other + p.fx_gross == pytest.approx(p.total)
-    assert "carry = PV D-1" in p.note and "yield move stays in other" in p.note
+    assert p.yield_move != 0.0 and abs(p.other) < 0.01
+    assert p.explained == pytest.approx(p.total)

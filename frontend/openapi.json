@@ -8312,6 +8312,17 @@
             ],
             "title": "Spread"
           },
+          "yield_move": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Yield Move"
+          },
           "fx_gross": {
             "anyOf": [
               {

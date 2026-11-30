@@ -22,6 +22,7 @@ from ..pnl.reasons import REPORTED_METHOD, UNRECORDED, no_pnl_reason_text
 from ..publish.summary import kind_of
 from .pnl_history import (
     KEYS,
+    OPTIONAL_COMPONENTS,
     Sum,
     amounts,
     catalogue_rows,
@@ -43,7 +44,7 @@ rates are in RUB at the D rate, as its ``rates``, from VALUATION_VERSION 25, TDM
 EXTRA_KEYS = (*CARRY_SPLIT, NOSPLIT, *RATES_SPLIT)
 COMPONENTS = (*KEYS, *EXTRA_KEYS)
 ORDER = ("carry", "carry_coupon", "carry_pull", NOSPLIT, "rolldown", "funding", "rates", *RATES_SPLIT, "spread",
-         "convexity", "fx_gross", "fx_funding", "new_trades", "other", "reported")
+         "yield_move", "convexity", "fx_gross", "fx_funding", "new_trades", "other", "reported")
 """``keys``: the order shown; the extra keys only when a row of the slice has them."""
 GRANS = ("day", "week", "month")
 MONTHS = ("янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
@@ -117,7 +118,7 @@ class Agg:
         for k, v in comp.items():
             # as pnl_history.Aggregate: a reported row has no ``other`` and a flash row no ``reported`` by method
             applicable = (a["method"] == REPORTED_METHOD if k == "reported" else
-                          a["method"] != REPORTED_METHOD if k == "other" else k != NOSPLIT)
+                          a["method"] != REPORTED_METHOD if k == "other" else k != NOSPLIT and k not in OPTIONAL_COMPONENTS)
             self.c[k].add(v)
             self.m[k] += applicable and v is None
 
@@ -683,6 +684,7 @@ def position_days(rows: Iterable[dict[str, Any]], run_dates: list[date], gov: fr
                                 "ytm": r.get("ytm"), "zPrev": _num(extra.get("z0_bp")), "z": _num(extra.get("z1_bp")),
                                 "dv01Prev": dp, "dv01": r.get("dv01"), "cs01": r.get("cs01"), "quantityPrev": qp,
                                 "quantity": r.get("quantity"), "pv": r.get("pv")},
+                     **({"yieldInputs": y} if isinstance(y := extra.get("yield_inputs"), dict) else {}),
                      "events": events})
         prev_row = r
     return {"position": ident, "days": days}

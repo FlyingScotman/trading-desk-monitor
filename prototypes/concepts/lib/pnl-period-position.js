@@ -155,7 +155,8 @@
   function drawPnl(el, agg, dates, byDate) {
     const { K, P, state } = cur.ctx, f = K.f, ui = state.ui;
     const defs = P.componentRows('explain', { carry: 'comp', split: P.anySplit(agg), keys: Object.keys(agg.c || {}) })
-      .filter(d => d.k !== 'gap' && d.v(agg) != null && (Math.abs(d.v(agg)) > 1e3 || d.k === 'other'));
+      .filter(d => d.k === 'yield_move' ? [...byDate.values()].some(a => !!d.v(a)) :
+        d.k !== 'gap' && d.v(agg) != null && (Math.abs(d.v(agg)) > 1e3 || d.k === 'other'));
     const vals = fn => dates.map(x => (byDate.has(x) ? fn(byDate.get(x)) : null)), totals = vals(d => (d.total == null ? null : d.total));
     const col = d => P.colour(K, d.color, d.shade);
     charts.push(K.chart(el, () => {
@@ -185,7 +186,7 @@
     })));
   }
 
-  const COL_LABEL = { carry_coupon: 'Купон', carry_pull: 'Аморт.', carry_nosplit: 'Без разб.', carry: 'Кэрри', rolldown: 'Roll', funding: 'Фонд.', rates: 'Ставки', spread: 'Спред', convexity: 'Выпукл.', fx: 'FX нетто', new_trades: 'Сделки', other: 'Необъясн.', reported: 'Разн. PV' };
+  const COL_LABEL = { carry_coupon: 'Купон', carry_pull: 'Аморт.', carry_nosplit: 'Без разб.', carry: 'Кэрри', rolldown: 'Roll', funding: 'Фонд.', rates: 'Ставки', spread: 'Спред', yield_move: 'Доходность', convexity: 'Выпукл.', fx: 'FX нетто', new_trades: 'Сделки', other: 'Необъясн.', reported: 'Разн. PV' };
   const SRC = { prev: ['из расчёта', 'Входы D−1, сохранённые расчётом (pnl.extra.prev)'], previous_row: ['по прогону D−1', 'Из строки той же позиции в предыдущем прогоне периода; при другом количестве поля D−1 не показываются'] };
   function drawDays(el, rows, I, ccy, NA, mn2) {
     const { K, P, state } = cur.ctx, f = K.f, esc = K.esc, ui = state.ui;
@@ -207,7 +208,7 @@
         '<td class="n">' + (r.cal == null ? NA() : r.cal) + '</td>' +
         '<td class="n">' + (r.cleanPrev == null ? NA(qty ? 'количество изменилось: поля D−1 не показываются' : 'нет входа D−1') : f.px(r.cleanPrev)) + '</td><td class="n">' + (r.clean == null ? NA() : f.px(r.clean)) + '</td>' +
         '<td class="mut">' + (src ? '<span title="' + esc(src[1]) + '">' + src[0] + '</span>' : NA('нет входов D−1')) + '</td>' +
-        '<td class="n">' + (r.dy == null ? NA() : P.signedBp(r.dy, 1)) + '</td><td class="n">' + (r.dz == null ? NA() : P.signedBp(r.dz, 1)) + '</td><td class="n">' + (r.dv01 == null ? NA() : f.dv(r.dv01)) + '</td>' +
+        '<td class="n" title="' + esc(K.pnlYieldTip(r.day.yieldInputs)) + '">' + (r.dy == null ? NA() : P.signedBp(r.dy, 1)) + '</td><td class="n">' + (r.dz == null ? NA() : P.signedBp(r.dz, 1)) + '</td><td class="n">' + (r.dv01 == null ? NA() : f.dv(r.dv01)) + '</td>' +
         '<td class="n"><b>' + (r.total == null ? NA(r.noPnl ? 'нет PnL: ' + (r.noPnl.text || r.noPnl.reason || '') : 'нет итога') : f.mn(r.total, 2)) + '</b></td>' +
         cols.map(k => '<td class="n">' + mn2(v(r, k)) + '</td>').join('') +
         '<td class="n mut">' + mn2(r.ratesLinear) + '</td><td class="n">' + gap + '</td>' +

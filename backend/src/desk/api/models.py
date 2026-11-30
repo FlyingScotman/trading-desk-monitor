@@ -179,6 +179,7 @@ class PnlSums(BaseModel):
     rolldown: float | None
     rates: float | None
     spread: float | None
+    yield_move: float | None = None
     fx_gross: float | None
     fx_funding: float | None
     funding: float | None

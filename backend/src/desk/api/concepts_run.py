@@ -54,7 +54,7 @@ POSITION_KEYS = (
 """A position's fields ``lib/real.js`` reads (``ratingInfo``, ``accrualOnly``, ``ocpTransfer``, ``extra`` and
 ``notValued`` only when there is one), plus a bond's ``BOND_KEYS``."""
 BOND_KEYS = ("instrumentId", "accrued", "couponFreq", "yieldDate", "spreadCurve", "zKbdBp", "zRuoniaBp")
-PNL_AMOUNTS = ("carry", "rolldown", "rates", "spread", "fx", "funding", "convexity", "newTrades", "other", "reported",
+PNL_AMOUNTS = ("carry", "rolldown", "rates", "spread", "yieldMove", "fx", "funding", "convexity", "newTrades", "other", "reported",
                "explained", "carryCoupon", "carryPull")
 PNL_KEYS_READ = (*PNL_AMOUNTS, "fxPartial", "available", "reasonText", "method", "methodText", "assumption")
 """A position's ``pnl`` as the pages read it: the amounts (all null without PnL, R10), whether it has one, why not and
@@ -62,7 +62,7 @@ by which method. ``fxPartial``: the FX is one of its two parts only (TDM#414, #5
 EXTRA_KEYS_READ = ("assumptions", "core", "curve_proxy", "dm_bp", "funding", "g_spread_bp", "horizon_kind",
                    "index_fixings", "issue_size", "lat_name", "legs", "not_exact_reason", "ocp_unconfirmed", "offer_date",
                    "offer_kind",
-                   "ofz_basis01", "ofz_ruonia01", "pv_diff_rub", "quality", "quote", "reason", "reported",
+                   "ofz_basis01", "ofz_ruonia01", "pnl", "pv_diff_rub", "quality", "quote", "reason", "reported",
                    "reported_ccy", "reported_pv_rub", "repos", "risk_missing", "risk_problem", "short_name", "spread_buckets",
                    "swaps", "why")
 """The keys of a position's ``extra`` (the row's own, passed through) that ``lib/real.js`` reads, some only on rows
@@ -72,6 +72,7 @@ has no rates risk (``risk_missing``, TDM#616), why a forward on a cross without 
 (``ocp_unconfirmed``, TDM#672), a bond on the proxy curve's
 ``curve_proxy`` (TDM#31). ``tests/js/ui_pack6.test.js`` keeps it equal to what ``real.js`` reads (TDM#324)."""
 EXTRA_NESTED_KEYS = {
+    "pnl.yield_inputs": ("dy_bp", "prev_price_date", "y0_pct", "y1_pct"),
     "curve_proxy": ("curve", "instead_of", "reason", "text"),
     "funding": ("amount_rub", "default_rate", "in_pnl", "lines", "reason", "rule_source", "state"),
     "funding.lines[]": ("base", "body_ccy", "ccy", "days", "default_rate", "interest_ccy", "interest_rub", "kind",
@@ -144,7 +145,7 @@ def _pnl(q: dict[str, Any]) -> dict[str, Any]:
     method = ex.get("method")
     reported = comp["other"] if method == REPORTED_METHOD else 0.0
     return {"carry": q.get("carry"), "carryCoupon": ex.get("carry_coupon"), "carryPull": ex.get("carry_pull"),
-            "rolldown": q.get("rolldown"), "rates": comp["rates"], "spread": comp["spread"],
+            "rolldown": q.get("rolldown"), "rates": comp["rates"], "spread": comp["spread"], "yieldMove": q.get("yield_move"),
             "fx": fx_net(q), "fxPartial": fx_partial(q), "funding": q.get("funding"), "convexity": comp["convexity"],
             "newTrades": comp["new_trades"], "other": comp["other"] - reported, "reported": reported,
             "explained": sum(comp.values()), "available": True, "reasonText": None, "method": method,

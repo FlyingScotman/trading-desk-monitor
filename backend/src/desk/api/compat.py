@@ -184,7 +184,7 @@ INPUT_FIELDS = ("asset_class", "ccy", "source_instrument_id", "source_instrument
 """What an unvalued position shows of its report row (position_input of the run's position sets)."""
 
 
-PNL_FIELDS = ("carry", "rolldown", "rates", "spread", "fx", "funding", "convexity", "newTrades", "other", "reported",
+PNL_FIELDS = ("carry", "rolldown", "rates", "spread", "yieldMove", "fx", "funding", "convexity", "newTrades", "other", "reported",
               "fxGross", "fxFunding", "fxGrossCbr", "fxFundingCbr", "fxCbr", "explained", "explainedCbr", "fxBasis",
               "unexplained")
 """The amounts of a Desk Monitor position's ``pnl``: all null for a position without PnL."""
@@ -370,7 +370,7 @@ def assemble(con, run: dict[str, Any], days: Memo | None = None) -> dict[str, An
             "entity": books.get(p["book_id"], {}).get("entity", "—"), "portfolio": portfolio_of(port_rows, book_types, p["book_id"], pid, p),
             "pnl": {
                 "carry": comp["carry"], "rolldown": comp["rolldown"], "rates": comp["rates"],
-                "spread": comp["spread"],
+                "spread": comp["spread"], "yieldMove": q.get("yield_move"),
                 "fx": fxn, "fxPartial": fx_partial(q), "funding": q.get("funding"),
                 "convexity": comp["convexity"], "newTrades": comp["new_trades"], "other": comp["other"] - reported,
                 "reported": reported,

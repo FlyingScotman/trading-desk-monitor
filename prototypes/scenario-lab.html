@@ -883,7 +883,9 @@ document.addEventListener('click', e => {
 // «Прочее» и «По отчёту» (PnL позиций, оценённых по отчёту, — разница отчётных стоимостей) — колонками, когда они есть:
 // без них компоненты не складываются во флэш
 const EXC_OPT = k => P.some(p => U.pnlOk(p) && Math.abs(p.pnl[k] || 0) > 1);
-const EXC = [['carry','Carry'],['rolldown','Rolldown'],['rates','Rates'],['spread','Spread'],['fx','FX'],['funding','Фондир.'],['convexity','Convexity'],['newTrades','Новые сделки']]
+const EXC = [['carry','Carry'],['rolldown','Rolldown'],['rates','Rates'],['spread','Spread'],
+  ...(P.some(p => U.pnlOk(p) && p.pnl.yieldMove) ? [['yieldMove','Доходность (без кривой)']] : []),
+  ['fx','FX'],['funding','Фондир.'],['convexity','Convexity'],['newTrades','Новые сделки']]
   .concat(EXC_OPT('other') ? [['other','Прочее']] : [], EXC_OPT('reported') ? [['reported','По отчёту']] : [], [['fundCarry','Фонд. ДС carry']]);
 const NUMK = EXC.map(x => x[0]).concat(['explained','fxBasis','official','unexplained']);
 const TODAY = D.history[D.history.length - 1].date;

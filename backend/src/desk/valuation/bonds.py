@@ -235,12 +235,12 @@ FOREIGN_BOND_CCYS = ("CNY", "USD", "EUR")
 """Face currencies core values a bond in besides RUB (core ``SUPPORTED_CURRENCIES``, 0.34: each on its own curve)."""
 
 
-def eligibility(terms: BondTerms) -> None:
+def eligibility(terms: BondTerms, *, require_curve_currency: bool = True) -> None:
     """A foreign-face bond (CNY, USD, EUR; MOEX's ``is_fx_face``, settled in RUB or in its currency) is in scope since
     core 0.36 (BACKLOG #132): core discounts it on its currency's curve (``value_bonds``, ``foreign``). Another face
     currency stays ``not_rub``."""
     ccy = bond_currency(terms)
-    if ccy != "RUB" and ccy not in FOREIGN_BOND_CCYS:
+    if require_curve_currency and ccy != "RUB" and ccy not in FOREIGN_BOND_CCYS:
         raise Rejected("not_rub", f"currency {terms.currency}, face {terms.face_unit}")
     if terms.is_structured or terms.bond_class == "structured":
         raise Rejected("structured")
@@ -632,9 +632,11 @@ MANUAL_OVERRIDE_LABEL = "redemptions_manual_override"
 ``source: "manual_override"``) and which then has neither label above: NOT a broken schedule, the exact path is valid."""
 
 
-def fixed_schedule(terms: BondTerms, settlement: date, *, offer_on: date | None = None) -> FixedSchedule:
-    """The horizon and complete schedule. Market analytics can select the put at T+1 via ``offer_on``."""
-    eligibility(terms)
+def fixed_schedule(terms: BondTerms, settlement: date, *, offer_on: date | None = None,
+                   require_curve_currency: bool = True) -> FixedSchedule:
+    """The horizon and complete schedule. Market analytics can select the put at T+1 via ``offer_on``.
+    Yield PnL can build the schedule without requiring a curve-supported currency."""
+    eligibility(terms, require_curve_currency=require_curve_currency)
     if terms.face_value is None or terms.face_value <= 0:
         raise Rejected("no_face_value")
     notes: list[str] = []
