@@ -231,23 +231,30 @@ t('#347: K.groupTotal — «—» (null), если ни одно слагаем�
   assert.strictEqual(K.groupTotal([{ v: null }, { v: 3 }, { v: -1 }], v), 2);
   assert.strictEqual(K.groupTotal([], v), 0);
   assert.strictEqual(K.groupTotal([{ v: NaN }], v), null);
-  // NaN — «итог не посчитан» (C17, CARRY.colSum), как и раньше в K.table: при любых остальных слагаемых
+  // NaN — «итог не посчитан» при любых остальных слагаемых
   assert.strictEqual(K.groupTotal([{ v: 5 }, { v: NaN }, { v: 1 }], v), null);
   assert.strictEqual(K.groupTotal([{ v: 5, x: null }], v, r => r.x), null, 'nullable: все пусты');
   assert.strictEqual(K.groupTotal([{ v: 5, x: 1 }], v, r => r.x), 5);
 });
 
-t('#347: C17 в демо — итог «Нетто» «—» (позиции без фондирования), «Фондирование» — число', () => {
+t('#347: C17 — частичное фондирование в итогах и при сортировке групп', () => {
   const d = M.forwardCarryDemo({});
   const rows = CARRY.rows(d, { pos: M.pos, books: M.book }).concat(CARRY.cashRows(d, { books: M.book }));
   assert.ok(rows.length > 10);
-  assert.strictEqual(K.groupTotal(rows, CARRY.colSum.net, r => r.net), null, 'итог «Нетто» — «—»');
-  assert.ok(Number.isFinite(K.groupTotal(rows, CARRY.colSum.funding, r => r.funding)), 'итог «Фондирование» — число');
+  const funding = r => r.funding, present = [r => r.carry, funding];
+  const close = (actual, expected) => Number.isFinite(actual) && Math.abs(actual - expected) < Math.max(1, Math.abs(expected)) * 1e-12;
+  assert.ok(close(K.groupTotal(rows, CARRY.colSum.net, present), d.totals.net));
+  assert.ok(close(K.groupTotal(rows, CARRY.colSum.funding, funding), d.totals.fundingTotal));
   // группа «—» — последней при сортировке групп по нетто (книги)
   const by = new Map(); rows.forEach(r => { if (!by.has(r.book)) by.set(r.book, []); by.get(r.book).push(r); });
-  const col = k => (k === 'net' ? { val: r => r.net, sum: CARRY.colSum.net, nullable: true } : null);
+  const col = k => (k === 'net' ? { val: r => r.net, sum: CARRY.colSum.net, nullable: present } : null);
+  assert.strictEqual(K.groupTotal(by.get('IC-BND'), CARRY.colSum.funding, funding), null);
+  assert.strictEqual(K.groupTotal(by.get('IC-BND'), CARRY.colSum.net, present), null);
+  const split = [{ carry: 120, funding: null }, { carry: null, funding: 0 }];
+  assert.strictEqual(K.groupTotal(split, CARRY.colSum.funding, funding), 0);
+  assert.strictEqual(K.groupTotal(split, CARRY.colSum.net, present), 120);
   [1, -1].forEach(dir => {
-    const keys = K.groupKeys([...by.keys()], k => by.get(k), [['net', dir]], col), tot = keys.map(k => K.groupTotal(by.get(k), CARRY.colSum.net, r => r.net));
+    const keys = K.groupKeys([...by.keys()], k => by.get(k), [['net', dir]], col), tot = keys.map(k => K.groupTotal(by.get(k), CARRY.colSum.net, present));
     const first = tot.findIndex(x => x == null);
     assert.ok(first >= 0 && tot.slice(first).every(x => x == null), dir + ': ' + JSON.stringify(tot));
   });
@@ -271,9 +278,9 @@ t('#347: K.groupKeys — группа с итогом «—» последняя
 
 t('#347: K.table и C03 — один расчёт итога (K.groupTotal) для ячейки и сортировки групп, без «|| 0»', () => {
   const kit = P('lib/kit.js'), c03 = P('c03-blotter.html');
-  assert.ok(kit.includes("sum: c.sum ? (typeof c.sum === 'function' ? c.sum : r => val(c, r)) : null, nullable: !!c.nullable"), 'colOf K.table');
-  assert.ok(kit.includes('const tot = K.groupTotal(list, fn, c.nullable && (r => val(c, r)));'), 'sumCell K.table');
-  assert.ok(kit.includes('c.sum ? K.groupTotal(L, c.sum, c.nullable && c.val)'), 'K.groupKeys');
+  assert.ok(kit.includes("sum: c.sum ? (typeof c.sum === 'function' ? c.sum : r => val(c, r)) : null, nullable: c.nullable"), 'colOf K.table');
+  assert.ok(kit.includes('const tot = K.groupTotal(list, fn, sumPresence(c.nullable, r => val(c, r)));'), 'sumCell K.table');
+  assert.ok(kit.includes('c.sum ? K.groupTotal(L, c.sum, sumPresence(c.nullable, c.val))'), 'K.groupKeys');
   assert.ok(!/L\.reduce\(\(t, r\) => t \+ \(c\.sum\(r\) \|\| 0\)/.test(kit), 'старый расчёт групп убран');
   assert.ok(c03.includes('nullable: !!C[k].nullable') && c03.includes('const tot = K.groupTotal(list, c.sum, c.nullable && c.val);'), 'C03');
   assert.ok(!c03.includes('(c.sum(r) || 0)'), 'C03: копии расчёта нет');

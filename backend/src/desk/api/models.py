@@ -1200,6 +1200,7 @@ class CarryPosition(BaseModel):
                                "for a position the run did not value")
     cs01: float | None = Field(None, description="The run row's spread risk, RUB per bp: its CS01 (credit), else its "
                                "OFZ spread risk (ofz_spr01); for a floater the spread is its DM's")
+    notionalRub: float | None = Field(None, description="The run row's signed notional in RUB, null when unknown")
     fxRate: float | None = Field(None, description="RUB per unit of ccy the run used (its mv_rub / mv; 1 for RUB), "
                                  "held to the horizon: inCcy = the RUB amounts / fxRate")
     inCcy: CarryCcyAmounts | None = Field(None, description="carry, coupon, pull, rolldown, spreadRoll, funding, net "
@@ -1239,27 +1240,31 @@ class CarrySums(BaseModel):
     spreadRoll: float | None
     dv01: float | None = Field(None, description="Sum of the positions' DV01 (every position that has one)")
     cs01: float | None = Field(None, description="Sum of the positions' cs01 (every position that has one)")
-    funding: float | None = Field(description="Funding of the covered positions (those with a carry forecast)")
-    fundingNoCarry: float | None = Field(description="Funding of the positions without a carry forecast; null when "
-                                         "one of them has an unknown funding (nNoCarryNoFunding)")
+    funding: float | None = Field(description="Known funding of positions with a carry forecast; null while funding "
+                                  "is not computed for the run")
+    fundingNoCarry: float | None = Field(description="Known funding of positions without a carry forecast; null "
+                                         "while funding is not computed for the run")
     fundingBookLevel: float | None = Field(description="Funding lines without a position (cash balances, an "
                                            "entity's cash): a book, an entity, a currency and the total have them; "
                                            "null while the funding is not computed")
-    fundingTotal: float | None = Field(None, description="funding + fundingNoCarry + fundingBookLevel; null while "
-                                       "the funding is not computed or fundingNoCarry is null")
-    net: float | None = Field(description="carry + fundingTotal; null (rule B1) while the funding is not computed, "
-                              "nothing is covered, or any position's funding is unknown (nCoveredNoFunding, "
-                              "nNoCarryNoFunding)")
-    netKnown: float | None = Field(None, description="Sum of carry + funding of the positions that have both: the "
-                                   "net of what is known when net is null")
+    fundingTotal: float | None = Field(None, description="funding + fundingNoCarry + fundingBookLevel. Null when "
+                                       "funding is unavailable for the run or all positions are missing funding "
+                                       "and there are no cash funding lines")
+    net: float | None = Field(description="carry + fundingTotal; null when either is null")
+    netKnown: float | None = Field(None, description="Sum of carry + funding of the positions that have both")
+    missingFundingNotionalRub: float | None = Field(None, description="Sum of absolute known RUB notionals of "
+                                                    "positions with missing funding in a computed run; null "
+                                                    "when none of those notionals is known")
     nPositions: int
     nCovered: int
     nNotCovered: int
     nFunded: int
     nFundingMissing: int
-    nCoveredNoFunding: int = Field(0, description="Covered positions whose funding is unknown (net is then null)")
-    nNoCarryNoFunding: int = Field(0, description="Positions without a carry forecast whose funding is unknown: then "
-                                   "fundingNoCarry, fundingTotal and net are null (rule B1 applied strictly)")
+    nCoveredNoFunding: int = Field(0, description="Covered positions whose funding is unknown")
+    nNoCarryNoFunding: int = Field(0, description="Positions without a carry forecast whose funding is unknown "
+                                   "in a computed run")
+    nFundingMissingWithNotional: int = Field(0, description="Positions with missing funding and a known notional "
+                                            "in a computed run")
 
 
 class CarryMeeting(BaseModel):

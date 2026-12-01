@@ -1902,14 +1902,16 @@
   // ---------- сортировка строк и групп (R31) ----------
   // итог группы или таблицы по столбцу: сумма посчитанных слагаемых sum(r); ни одно не посчитано (все null, #333, B1)
   // или у столбца nullable все значения nul(r) пусты (#168) — null, на экране «—». Слагаемое NaN — «итог не посчитан»
-  // (C17, CARRY.colSum: нетто позиции без фондирования, строгое B1) — тоже null при любых остальных. Один расчёт для
+  // тоже даёт null при любых остальных. У nullable может быть несколько проверок, каждая требует хотя бы
+  // одного значения в группе. Один расчёт для
   // ячейки итога (K.table, C03) и сортировки групп (K.groupKeys, #347)
   K.groupTotal = (list, sum, nul) => {
-    if (nul && list.every(r => nul(r) == null)) return null;
+    if (nul && (Array.isArray(nul) ? nul : [nul]).some(val => !list.some(r => val(r) != null))) return null;
     let t = 0, n = 0;
     for (const r of list) { const v = sum(r); if (Number.isNaN(v)) return null; if (v != null) { t += v; n++; } }
     return n || !list.length ? t : null;
   };
+  const sumPresence = (nullable, val) => nullable === true ? val : nullable;
   // значения: пустые — в конец при любом направлении, строки — по алфавиту, числа — по величине
   const cmpVal = (x, y) => typeof x === 'string' ? x.localeCompare(y, 'ru') : x - y;
   const cmpList = (A, B, sort) => {
@@ -1927,7 +1929,7 @@
   K.groupKeys = (keys, rowsOf, sort, col, order) => {
     if (!sort.length) return order ? keys.slice().sort(order) : keys.slice();
     const C = sort.map(([k]) => col(k));
-    const agg = new Map(keys.map(k => { const L = rowsOf(k); return [k, C.map(c => !c ? null : c.sum ? K.groupTotal(L, c.sum, c.nullable && c.val) : (L.length ? c.val(L[0]) : null))]; }));
+    const agg = new Map(keys.map(k => { const L = rowsOf(k); return [k, C.map(c => !c ? null : c.sum ? K.groupTotal(L, c.sum, sumPresence(c.nullable, c.val)) : (L.length ? c.val(L[0]) : null))]; }));
     return keys.slice().sort((a, b) => cmpList(agg.get(a), agg.get(b), sort) || (order ? order(a, b) : 0));
   };
 
@@ -2902,7 +2904,7 @@
     }
     const val = (c, r) => c.val ? c.val(r) : r[c.key];
     // колонка для сортировки строк и групп: значение и, если у колонки есть итог, слагаемое суммы группы
-    const colOf = k => { const c = allCols().find(x => x.key === k); return c ? { val: r => val(c, r), sum: c.sum ? (typeof c.sum === 'function' ? c.sum : r => val(c, r)) : null, nullable: !!c.nullable, filter: c.filter, key: c.key } : null; };
+    const colOf = k => { const c = allCols().find(x => x.key === k); return c ? { val: r => val(c, r), sum: c.sum ? (typeof c.sum === 'function' ? c.sum : r => val(c, r)) : null, nullable: c.nullable, filter: c.filter, key: c.key } : null; };
     function sorted(rows) {
       if (!st.sort.length) return rows;
       return rows.slice().sort(K.rowCmp(st.sort, colOf));
@@ -2942,7 +2944,7 @@
         const fn = typeof c.sum === 'function' ? c.sum : r => val(c, r);
         // ни одно слагаемое не посчитано (все null, #333, B1; nullable — #168) — итог и итог группы «—», а не 0;
         // посчитана часть — сумма посчитанных. Тот же расчёт сортирует группы (K.groupKeys, #347)
-        const tot = K.groupTotal(list, fn, c.nullable && (r => val(c, r)));
+        const tot = K.groupTotal(list, fn, sumPresence(c.nullable, r => val(c, r)));
         if (tot == null) return '<td class="n"><span class="mut3" title="не посчитано">—</span></td>';
         const fm = c.sumFmt || c.fmt || (v => f.n(v));
         if (c.drill !== false && list.length && list[0].searchText) return '<td class="n">' + K.d({ title: (c.drillTitle || c.label.replace(/<[^>]+>/g, '')), unit: c.unit, fmt: v => fm(v, {}), rows: list.map(p => ({ p, v: typeof c.sum === 'function' ? fn(p) : fn(p) || 0 })) }, fm(tot, {})) + '</td>';
