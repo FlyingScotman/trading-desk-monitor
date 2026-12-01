@@ -8,7 +8,7 @@
 // бара: у отрицательного — ниже нижнего края и не ниже области столбцов, у положительного — выше верхнего. Подпись не
 // уходит за край графика. Ось не раздута ради подписей: размах оси не больше AXIS_MAX размахов данных (с нулём), а
 // столбцы занимают не меньше BARS_MIN области (в узкой плитке подпись, которой нет места снаружи, — внутри столбца, #352,
-// а нет места и там — не рисуется). CSV C03: «Δ цены, % ном.» — число без «+» и без единицы (#110, #131) в любом формате
+// а нет места и там — не рисуется). CSV C03: «Δ цены, п.п.» — число без «+» и без единицы (#110, #131) в любом формате
 // отрицательных. Ошибок консоли нет. Страницы открываются как файлы (file://), данные — демо-набор.
 //   node --test tests/js/ui_pack7_polish.pw.test.js
 // Снимки: UI_PACK7_POLISH_SHOTS=<папка> node --test tests/js/ui_pack7_polish.pw.test.js
@@ -163,7 +163,7 @@ for (const [w, h] of SIZES) for (const theme of ['dark', 'light']) for (const re
   });
 }
 
-test('#329: CSV C03 — «Δ цены, % ном.» числом, без «+» и без единицы', { skip: !pw && 'нет Playwright' }, async () => {
+test('#329: CSV C03 — «Δ цены, п.п.» числом, без «+» и без единицы', { skip: !pw && 'нет Playwright' }, async () => {
   const browser = await pw.chromium.launch();
   try {
     const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
@@ -182,11 +182,11 @@ test('#329: CSV C03 — «Δ цены, % ном.» числом, без «+» и
         const t = document.querySelector('#tbl table');
         return { csv: t.__kt.csv(), screen: [...t.querySelectorAll('tbody td')].map(td => td.textContent.trim()) };
       }, neg);
-      const lines = csv.split(/\r?\n/), hi = lines.findIndex(l => l.includes('Δ цены, % ном.'));
-      assert.ok(hi >= 0, neg + ': колонка «Δ цены, % ном.» в CSV');
-      // заголовок с единицей в кавычках: «"Δ цены, % ном."» — номер колонки по разбору CSV-строки
+      const lines = csv.split(/\r?\n/), hi = lines.findIndex(l => l.includes('Δ цены, п.п.'));
+      assert.ok(hi >= 0, neg + ': колонка «Δ цены, п.п.» в CSV');
+      // заголовок с единицей в кавычках: «"Δ цены, п.п."» — номер колонки по разбору CSV-строки
       const cells = l => { const out = []; let cur = '', q = false; for (const ch of l) { if (ch === '"') q = !q; else if (ch === ',' && !q) { out.push(cur); cur = ''; } else cur += ch; } out.push(cur); return out; };
-      const head = cells(lines[hi]), j = head.indexOf('Δ цены, % ном.');
+      const head = cells(lines[hi]), j = head.indexOf('Δ цены, п.п.');
       assert.ok(j >= 0, head.join('|'));
       const vals = lines.slice(hi + 1).filter(l => l).map(l => cells(l)[j]);
       assert.ok(vals.length > 10, neg + ': строки позиций');

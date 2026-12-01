@@ -16,6 +16,7 @@ from test_market_history import DATE, FLOATER, OFZ, USD_FACE, fixture_cache, shi
 from desk import dayrun, store
 from desk.api import concepts, create_app
 from desk.marketdata import history
+from desk.publish import tdm_run
 from desk.settings import Settings
 
 PREV = "2026-10-14"
@@ -86,6 +87,36 @@ def test_concepts_data_js(desk):
     assert extras(desk, f"?as_of={PREV}")["histDates"] == [PREV]
 
 
+def test_published_price_provenance_uses_each_runs_fact(request, monkeypatch):
+    stale = {"quality": "stale_price", "price_basis": "legal_close",
+             "assumptions": ["last price 2026-10-12, 2 days old (legal_close)"]}
+    position_row = tdm_run.position_row
+
+    def row(ctx, book, pid, outcome, issuer, x=None):
+        fact = position_row(ctx, book, pid, outcome, issuer, x)
+        if pid == "P1":
+            fact["extra"].update(stale if ctx.business_date.isoformat() == PREV
+                                 else {"quality": "model_price", "price_basis": "model"})
+        return fact
+
+    monkeypatch.setattr(tdm_run, "position_row", row)
+    desk = request.getfixturevalue("desk")
+
+    def published(on):
+        response = desk.get(f"/api/v1/concepts/run?as_of={on}")
+        assert response.status_code == 200
+        return next(p for p in response.json()["positions"] if p["id"] == "P1")
+
+    previous, current = published(PREV), published(DATE)
+    assert (previous["priceOrigin"], previous["priceDate"]) == ("stale", "2026-10-12")
+    assert current["priceOrigin"] == "model" and "priceDate" not in current
+    xp = extras(desk, f"?as_of={DATE}")["positions"]["P1"]
+    assert xp["prevPrice"] == previous["price"]
+    assert (xp["prevPriceOrigin"], xp["prevPriceDate"]) == ("stale", "2026-10-12")
+    first = extras(desk, f"?as_of={PREV}")["positions"]["P1"]
+    assert not any(key.startswith("prevPrice") for key in first)
+
+
 def test_trades_only_against_the_previous_close(desk, store_url):
     """E2E 21.10.2026: with the history of runs still being backfilled the run before the latest was months older, and
     every position showed as a trade of the day. Trades and changes are against the run of the previous close only."""
@@ -107,7 +138,7 @@ def test_trades_only_against_the_previous_close(desk, store_url):
         indexed = concepts.extras(con, run)
     assert "trade" not in indexed["positions"]["P2"]
     assert indexed["positions"]["P1"]["trade"]["qty"] == pytest.approx(x["positions"]["P1"]["trade"]["qty"])
-    assert not any("trade" in p or "prevPrice" in p for p in gap["positions"].values())
+    assert not any(k == "trade" or k.startswith("prevPrice") for p in gap["positions"].values() for k in p)
     assert any("нет прогона за 2026-10-13" in n for n in gap["notes"])
     assert gap["positions"]["P1"]["pnlMtd"] == pytest.approx(x["positions"]["P1"]["pnlMtd"])  # periods unchanged
     # TDM#775: the previous close's face is only against the run of the previous close as well; no run, no field at all

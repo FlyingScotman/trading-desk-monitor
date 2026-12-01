@@ -154,8 +154,8 @@ def test_the_mark_is_the_clean_price_of_the_valuation_whatever_it_is_called(stub
     ref = SimpleNamespace(dirty_rub=650.0, accrued_rub=10.0, face_rub=1000.0)   # no clean price, no basis: derived
     r = nt.trade_pnl(_ctx(), "S", TERMS, ref, _t())
     assert r["mark_pct"] == pytest.approx(64.0) and r["mark_origin"] is None
-    # the owner's words: model / intraday cut / close / report (the day's average stands in for a missing close)
-    for basis, origin in (("close", "close"), ("legal_close", "close"), ("waprice", "close"), ("last", "intraday"),
+    # The day's average stands in for a missing close and has its own origin.
+    for basis, origin in (("close", "close"), ("legal_close", "close"), ("waprice", "waprice"), ("last", "intraday"),
                           ("model", "model"), ("par", "par"), ("reported", "report"), ("new_basis", None)):
         got = nt.trade_pnl(_ctx(), "S", TERMS, SimpleNamespace(dirty_rub=650.0, accrued_rub=10.0, face_rub=1000.0,
                                                                clean_pct=64.0, price_basis=basis), _t())
@@ -184,9 +184,10 @@ def test_the_date_of_a_stale_price_is_read_from_the_text_the_ladder_writes(stub_
     note = fallback.stale_note(price_day, bd, "close")
     assert "2026-10-13" in note and "3 days" in note
     ref = SimpleNamespace(dirty_rub=650.0, accrued_rub=10.0, face_rub=1000.0, clean_pct=64.0, price_basis="close",
-                          quality="stale_price", assumptions=("something else", note))
+                          quality="stale_price", assumptions=("something else", note), valuation_date=price_day)
     got = nt.trade_pnl(_ctx(), "S", TERMS, ref, _t())
     assert (got["mark_origin"], got["mark_date"]) == ("stale", "2026-10-13")
+    assert nt.mark_of(ref, price_day) == (64.0, "stale", None)
 
 
 def test_a_trade_without_a_valuation_or_a_price_of_its_own(stub_face):

@@ -253,6 +253,8 @@ def test_js_fixture_keys_are_in_the_servers_answer(store_url, book, client):  # 
         assert got.status_code == 200, got.text
         d = got.json()
         assert d["CURVES"] and any(p["risk"] for p in d["positions"])
+        assert any(p.get("priceOrigin") in {"close", "waprice", "intraday"} for p in d["positions"])
+        assert all("priceOrigin" not in p and "priceDate" not in p for p in d["positions"] if p["price"] is None)
         # the answer keeps the rules on its own: every risk curve is in its CURVES, every currency in its FX
         assert shape_errors(d, set(), set()) == []
         assert {c for p in d["positions"] for c in p["risk"]} <= set(d["CURVES"])

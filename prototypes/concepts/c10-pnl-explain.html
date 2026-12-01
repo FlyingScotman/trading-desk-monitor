@@ -152,17 +152,28 @@
     drawMx();
 
     // ---------- главные вклады по факторам ----------
+    const priceTip = p => {
+      if (mode !== 'day' || p.price == null) return '';
+      const { text, tip } = K.pricePair(p);
+      return 'Цена D−1 → D: ' + text + ' · ' + tip;
+    };
     const fp = panel('Главные вклады по факторам', '<span class="k-note">' + u.unit + ' · топ-6 по модулю · щелчок — карточка</span>');
     fp.querySelector('.bd').innerHTML = '<div class="fac">' + FAC.map(([k, t]) => {
       const arr = L.map(p => ({ p, v: val(p, k) })).filter(x => Math.abs(x.v) > 1).sort((a, b) => Math.abs(b.v) - Math.abs(a.v));
       const s = M.sum(L, p => val(p, k)), top = arr.slice(0, 6), mx = Math.max(1, ...top.map(x => Math.abs(x.v)));
       const conc = arr.length ? Math.round(top.reduce((a, x) => a + Math.abs(x.v), 0) / arr.reduce((a, x) => a + Math.abs(x.v), 0) * 100) : 0;
       return '<div class="k-panel"><div class="hd"><h3><b style="color:' + FCOL[k] + '">■</b> ' + t + '</h3><span class="sp"></span>' + K.d({ title: 'PnL · ' + t, unit: u.unit, fmt: u.fmts, list: L, val: p => val(p, k) }, s == null ? NA : u.fmts(s)) + '</div><div class="bd">' +
-        (top.length ? '<table data-vk="c10-top-' + k + '" data-title="Главные вклады · ' + t + '">' + top.map(x => '<tr data-card="' + x.p.id + '"><td style="width:3px;padding:0;background:' + K.issuerColor(x.p.issuer) + '"></td><td class="nm">' + esc(x.p.name) + '</td><td class="n ' + f.cls(x.v) + '">' + u.fmts(x.v) + '</td><td style="width:70px">' + K.bar(x.v, mx) + '</td></tr>').join('') + '</table>' +
+        (top.length ? '<table data-vk="c10-top-' + k + '" data-title="Главные вклады · ' + t + '">' + top.map(x => {
+          const tip = priceTip(x.p);
+          return '<tr data-card="' + x.p.id + '"' + (tip ? ' title="' + esc(tip) + '"' : '') + '><td style="width:3px;padding:0;background:' + K.issuerColor(x.p.issuer) + '"></td><td class="nm">' + esc(x.p.name) + '</td><td class="n ' + f.cls(x.v) + '">' + u.fmts(x.v) + '</td><td style="width:70px">' + K.bar(x.v, mx) + '</td></tr>';
+        }).join('') + '</table>' +
           '<div class="k-note" style="padding:4px 10px 0">топ-6 = ' + conc + '% оборота · всего ' + arr.length + ' поз.</div>' : '<div class="k-empty">нет вклада</div>') + '</div></div>';
     }).join('') + '</div>';
     K.tableToolsAll(fp.querySelector('.bd'));
     page.appendChild(fp);
+    K.live(fp, 'colfmt', () => fp.querySelectorAll('tr[data-card][title]').forEach(row => {
+      row.title = priceTip(M.pos[row.dataset.card]);
+    }));
 
     // ---------- ставки: кривая × бакет + история ----------
     const g2 = h('div', 'g2b'); page.appendChild(g2);
@@ -235,9 +246,11 @@
       'Частые причины: цена закрытия не совпала с моделью (неликвид, модельная цена), фиксинг флоатера, сделки внутри дня, нелинейность (выпуклость) при сдвиге &gt; 10 б.п.</p><div class="tb"></div>';
     ob.classList.add('flush'); ob.querySelector('.lead').style.padding = '10px 12px 0';
     const C = (key, label, fn, extra) => Object.assign({ key, label, num: true, nf: K.NF[nk], val: fn, fmt: nfs, cls: v => f.cls(v), sum: fn, unit: u.unit, sumFmt: nfs }, extra || {});
+    const priceCols = ['pricePrev', 'price', 'priceChg'];
     K.table(ob.querySelector('.tb'), { viewKey: 'c10-unexplained',
       rowsFn: () => ranked.slice(0, 25), autoFilter: false, search: false, stripe: r => K.issuerColor(r.issuer), maxHeight: '420px',
-      columns: K.cols(['name', 'ccy', 'issuer', 'book',
+      colCatalog: Object.values(K.posCols).filter(c => mode === 'day' || !priceCols.includes(c.key)),
+      columns: K.cols(['name', 'ccy', 'issuer', 'book', ...(mode === 'day' ? priceCols : []),
         C('ptot', 'PnL итог', p => val(p, 'total')),
         C('pexp', 'Объяснено', p => val(p, 'total') - val(p, 'other')),
         C('poth', 'Прочее', p => val(p, 'other')),

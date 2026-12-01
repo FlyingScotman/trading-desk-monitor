@@ -289,7 +289,7 @@ tr.row.sel td { background: var(--accent-bg); }
         { key: 'dMv', label: 'ΔMV, mm ₽', num: true, fmt: v => Math.abs(v) < 5e5 ? '<span class="mut3">·</span>' : f.mns(v, 0), sum: true, sumFmt: v => f.mns(v, 0), unit: 'mm ₽', drillTitle: 'ΔMV за период' },
         { key: 'dY', label: 'Δдох., бп', num: true, fmt: v => v == null ? '<span class="mut3">—</span>' : f.bps(v), cls: v => f.cls(-v) },
         { key: 'dS', label: 'Δспред', num: true, unit: 'б.п.', fmt: v => v == null ? '<span class="mut3">—</span>' : f.bps(v), cls: v => f.cls(-v) },
-        { key: 'dP', label: 'Δцена', num: true, unit: 'п.п.', fmt: v => v == null ? '<span class="mut3">—</span>' : f.s(v, 2), cls: v => f.cls(v) },
+        { key: 'dP', label: 'Δ цены', num: true, unit: 'п.п.', nf: K.NF.priceChg, fmt: K.nfFn('priceChg'), cls: v => f.cls(v) },
       ],
     });
   }
@@ -314,7 +314,7 @@ tr.row.sel td { background: var(--accent-bg); }
         ['Номинал, mm ' + p.ccy, f.mn(x.notional[LAST], 0), d(x.notional[i0], x.notional[LAST], v => f.mns(v, 0))],
         ['DV01, тыс ₽/бп', f.dv(V.dv01(p, LAST)), d(V.dv01(p, i0), V.dv01(p, LAST), f.dvs)],
       ].concat(isB ? [
-        ['Цена', f.px(pLast(p, x)), d(x.price[i0], pLast(p, x), v => f.s(v, 2))],
+        ['Цена, % ном.', K.nfNum('price', pLast(p, x)), d(x.price[i0], pLast(p, x), K.priceChgText)],
         ['Доходность', f.pct(yLast(p, x)), d(x.ytm[i0], yLast(p, x), v => f.s(v * 100, 0) + ' бп')],
         ['Спред, бп', f.bp(x.spr[LAST]), d(x.spr[i0], x.spr[LAST], f.bps)],
       ] : []).concat(isB && (x.icpi || x.cpi) ? [  // линкер: ICPI MOEX и ИПЦ г/г, известный на дату (R25)
@@ -366,6 +366,7 @@ tr.row.sel td { background: var(--accent-bg); }
   K.stages([drawCtl, drawRisk, drawMv, drawCmp, drawPnl, drawTop, drawPos], document.getElementById('pTop'));
   K.onFilter(() => { chRisk && chRisk.redraw(); chMv && chMv.redraw(); drawCmp(); topTbl && topTbl.redraw(); drawPos(); });
   K.onAlias(() => drawPos());  // имена бумаг пришли позже страницы: таблица — K.patchNames, перерисовка страницы (графики риска) не нужна
+  K.on('colfmt', drawPos);
   K.on('theme', () => { drawCmp(); });
   K.commands([['1M', 21], ['3M', 63], ['6M', 126], ['1Y', 250]].map(([l, n]) => ({ label: 'Период: ' + l, run: () => { if (!setRange(n)) return; save(); drawAll(); } })));
   });

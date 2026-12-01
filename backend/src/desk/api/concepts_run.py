@@ -28,6 +28,7 @@ from rub_fixed_income import RISK_BUCKETS, RISK_PILLARS
 
 from ..inbox.schema import alias_position
 from ..marketdata import ratings
+from ..pnl.new_trades import price_provenance
 from ..pnl.reasons import (
     METHOD_TEXT,
     REPORTED_METHOD,
@@ -49,7 +50,8 @@ RUB = {"ccy": "RUB", "rate": 1.0, "move_pct": 0.0, "rate_cbr": 1.0, "move_pct_cb
 POSITION_KEYS = (
     "id", "book", "assetClass", "segment", "instrType", "name", "isin", "issuer", "issuerGroup", "sector", "rating",
     "ratingInfo", "ccy", "maturity", "tenorY", "couponType", "coupon", "index", "margin", "notional", "notionalRub",
-    "price", "mv", "mvRub", "ytm", "spreadBp", "mdur", "sprDur", "cs01", "ofzSpr01", "risk", "fxDelta", "counterparty",
+    "price", "priceOrigin", "priceDate", "mv", "mvRub", "ytm", "spreadBp", "mdur", "sprDur", "cs01", "ofzSpr01",
+    "risk", "fxDelta", "counterparty",
     "newToday", "entity", "portfolio", "pnl", "accrualOnly", "ocpTransfer", "offReport", "extra", "notValued")
 """A position's fields ``lib/real.js`` reads (``ratingInfo``, ``accrualOnly``, ``ocpTransfer``, ``extra`` and
 ``notValued`` only when there is one), plus a bond's ``BOND_KEYS``."""
@@ -334,6 +336,11 @@ def assemble(con, run: dict[str, Any]) -> dict[str, Any]:
             "entity": books.get(p["book_id"], {}).get("entity", "—"), "portfolio": portfolio_of(port_rows, book_types, p["book_id"], pid, p),
             "pnl": _pnl(q) if q else no_pnl(*_no_pnl_code(row["no_pnl"], run["prev_date"])),
         }
+        origin, quoted = price_provenance(p, run["business_date"])
+        if origin is not None:
+            pos["priceOrigin"] = origin
+        if quoted is not None:
+            pos["priceDate"] = quoted
         if p.get("accrual_only"):
             pos["accrualOnly"] = True
         if p.get("ocp_transfer") or (p.get("extra") or {}).get("ocp_transfer"):

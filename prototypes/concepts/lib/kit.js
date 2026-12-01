@@ -3522,6 +3522,7 @@
     tradeDay: { scale: 1e6, d: 2, sign: true, per: 'в вал.' },
     posDelta: { scale: 1e6, d: 2, sign: true, per: 'в вал.' },
     price: { scale: 1, d: 3 },
+    priceChg: { scale: 1, d: 2, sign: true },
     ytm: { scale: 1, d: 2, suf: '%' },
     spread: { scale: 1, d: 0 }, zkbd: { scale: 1, d: 0 }, zdisc: { scale: 1, d: 0 }, gspread: { scale: 1, d: 0 },
     dur: { scale: 1, d: 2 },
@@ -3538,6 +3539,47 @@
     unexplShare: { scale: 0.01, d: 0, suf: '%' },
   });
   Object.keys(NFD).forEach(id => { NFD[id].id = id; });
+  K.priceChg = p => p.price == null || p.prevPrice == null ? null : p.price - p.prevPrice;
+  K.priceChgText = v => v == null ? '—' : K.nfNum('priceChg', v) + ' п.п.';
+  const priceDash = tip => '<span class="mut3"' + (tip ? ' title="' + esc(tip) + '"' : '') + '>—</span>';
+  const stalePriceLabel = date => date ? 'от ' + f.date(date).slice(0, 5) : K.tradeMarkOrigin('stale');
+  K.priceCell = (v, origin, date) => {
+    if (v == null) return priceDash();
+    const source = K.tradeMarkOrigin(origin, date);
+    const label = { stale: stalePriceLabel(date), model: source, par: 'номинал', report: source }[origin];
+    const value = K.nfNum('price', v);
+    return source ? '<span title="' + esc(source) + '">' + (label ? '<span class="mut">' + value + '</span> <small class="mut3">' + esc(label) + '</small>' : value) + '</span>' : value;
+  };
+  const pricePairSource = (origin, quoted, on) => {
+    const source = K.tradeMarkOrigin(origin) || 'источник не указан';
+    if (origin === 'stale') return source + (quoted ? ' от ' + f.date(quoted) : ' (дата котировки неизвестна)');
+    return source + (on ? ' ' + f.date(on) : '');
+  };
+  const pricePairValue = (v, origin, quoted) => K.nfNum('price', v) + (origin === 'stale' ? ' (' + stalePriceLabel(quoted) + ')' : '');
+  K.pricePair = p => {
+    if (p.price == null) return { text: '—', tip: '' };
+    const change = K.priceChg(p);
+    if (change == null) {
+      if (!M.prevRun) return { text: '—', tip: 'Нет прогона за D−1' + (M.prevDate ? ' (' + f.date(M.prevDate) + ')' : '') };
+      const trade = p.tradeToday, avg = trade && trade.buy && trade.buy.avg;
+      if ((p.newToPrev || (trade && trade.new)) && avg != null) {
+        return { text: 'новая · покупка ' + K.nfNum('price', avg), tip: 'Позиция открыта в D. Средняя цена покупок за день, % ном.' };
+      }
+      const tip = p.newToPrev ? 'Позиции не было в прогоне за D−1' : 'В прогоне за D−1 нет цены позиции';
+      return { text: '—', tip };
+    }
+    const delta = K.withNegFmt('minus', () => K.priceChgText(change));
+    return {
+      text: pricePairValue(p.prevPrice, p.prevPriceOrigin, p.prevPriceDate) + ' → ' +
+        pricePairValue(p.price, p.priceOrigin, p.priceDate) + ' (' + delta + ')',
+      tip: pricePairSource(p.prevPriceOrigin, p.prevPriceDate, M.prevDate) + ' → ' + pricePairSource(p.priceOrigin, p.priceDate, M.asOf),
+    };
+  };
+  K.pricePairHtml = p => {
+    const { text, tip } = K.pricePair(p);
+    return text === '—' ? priceDash(tip) : '<span title="' + esc(tip) + '">' + esc(text) + '</span>';
+  };
+  const priceCsv = (id, v) => v == null ? '' : K.nfNum(id, v, true);
   K.offerKindText = k => ({ put: 'пут', call: 'колл' })[k] || k || '';
   // «Сделки за день» позиции (TDM#752): чистое изменение номинала за день по сделкам прогона, со знаком (куплено минус
   // продано), в валюте бумаги; те же сделки и то же нетто, что в блоке карточки (p.tradeToday.net, K.dayTradesBlock). Нет
@@ -3637,7 +3679,15 @@
     mv: { key: 'mv', label: 'MV, mm ₽', num: true, nf: NFD.mv, fmt: K.nfFn('mv'), sum: true, unit: 'mm ₽' },
     tradeDay: Object.assign({ key: 'tradeDay', unit: 'mm в вал.' }, K.tradeDayCol()),
     posDelta: Object.assign({ key: 'posDelta', unit: 'mm в вал.' }, K.prevDeltaCol()),
-    price: { key: 'price', label: 'Цена', num: true, unit: '% ном.', nf: NFD.price, fmt: K.nfFn('price') },
+    price: { key: 'price', label: 'Цена', num: true, unit: '% ном.', nf: NFD.price, val: p => p.price,
+      csvHead: 'Цена, % ном.', csvFmt: v => priceCsv('price', v), fmt: (v, p) => K.priceCell(v, p.priceOrigin, p.priceDate) },
+    pricePrev: { key: 'pricePrev', label: 'Цена D−1', num: true, unit: '% ном.', nf: NFD.price, val: p => p.prevPrice,
+      csvHead: 'Цена D−1, % ном.', csvFmt: v => priceCsv('price', v), fmt: (v, p) => v == null ? priceDash(K.pricePair(p).tip) : K.priceCell(v, p.prevPriceOrigin, p.prevPriceDate) },
+    priceChg: { key: 'priceChg', label: 'Δ цены', num: true, unit: 'п.п.', nf: NFD.priceChg, val: K.priceChg,
+      csvHead: 'Δ цены, п.п.', csvFmt: v => priceCsv('priceChg', v), fmt: (v, p) => {
+        const { text, tip } = K.pricePair(p);
+        return v == null ? priceDash(tip) : '<span class="' + f.cls(v) + '" title="' + esc(text + ' · ' + tip) + '">' + K.nfNum('priceChg', v) + '</span>';
+      } },
     ytm: { key: 'ytm', label: 'Дох.', num: true, nf: NFD.ytm, fmt: K.nfFn('ytm') },
     // в CSV — число, кривая спреда (к КБД / к RUONIA) или DM — своей колонкой «Вид спреда» за ним (#276, TDM#762)
     spread: { key: 'zspread', label: 'Спред', num: true, unit: 'б.п.', nf: NFD.spread, fmt: (v, r) => v == null ? '<span class="mut3">—</span>' : K.nfNum('spread', v) + ' <span class="mut3">' + (r.spreadLabel || '') + '</span>', title: K.tips.zspread, tip: true,
@@ -3920,7 +3970,8 @@
     const ev = { put: 'пут-оферта', call: 'колл-опцион', mat: 'погашение' }[p.event.kind] || 'даты нет';  // #342: без даты — не «погашение»
     const fields = (isBond ? [
       ['Номинал', f.mn(p.notional, 0) + ' <small>mm ' + p.ccy + '</small>'], ['MV', f.mn(p.mv, 1) + ' <small>mm ₽</small>'],
-      ['Цена (bid/ask)', f.px(p.price) + ' <small>' + f.px(p.bid) + ' / ' + f.px(p.ask) + '</small>'], ['Изм. цены', p.prevPrice == null || p.price == null ? '<span class="mut3">—</span>' : '<span class="' + f.cls(p.price - p.prevPrice) + '">' + f.s(p.price - p.prevPrice, 3) + '</span>'],
+      ['Цена (bid/ask), % ном.', K.priceCell(p.price, p.priceOrigin, p.priceDate) + ' <small>' + K.nfNum('price', p.bid) + ' / ' + K.nfNum('price', p.ask) + '</small>'],
+      ['Цена D−1 → D', K.pricePairHtml(p), true],
       p.cpn.type === 'float' ? ['Доходность', '<span class="mut3">—</span> <small>флоатер: смотрим DM</small>'] : ['Доходность', f.pct(p.ytm) + ' <small>к ' + (p.event.kind === 'put' || p.event.kind === 'call' ? 'оферте' : 'погаш.') + '</small>'], ...K.spreadFields(p),
       ['Мод. дюрация', p.mdur == null ? '—' : f.n(p.mdur, 2)],
       ['Купон', '<span class="mono">' + esc(p.couponFmt) + '</span>'], ['Текущий купон', f.pct(p.curCpn) + (p.cpn.type === 'float' ? ' <small>прогноз</small>' : '')],
@@ -3959,7 +4010,8 @@
     const pn = p.pnl;
     const yieldFields = K.pnlFactors([p]).filter(([k]) => k === 'yield_move').map(([k, label]) =>
       [label, pn[k], K.tips[k] + ' · ' + K.pnlYieldTip(pn.yieldInputs)]);
-    o.bd.innerHTML = '<div class="k-tags">' + [p.desk, (M.entities.find(e => e.id === p.entity) || {}).name, p.rating !== '—' ? 'рейтинг ' + K.ratingText(p.rating, p.ratingInfo) : null, p.tradedToday ? 'сделки сегодня' : null, p.offReport ? 'вне отчёта позиций' : null, p.reportedCcy || null, p.quality && p.quality !== 'exact' ? 'оценка: ' + p.quality : null].filter(t => t && t !== '—').map(t => '<span class="k-tag">' + esc(t) + '</span>').join('') + '</div>' +
+    const priceTag = p.priceOrigin === 'stale' ? 'устаревшая цена' + (p.priceDate ? ' от ' + f.date(p.priceDate).slice(0, 5) : '') : null;
+    o.bd.innerHTML = '<div class="k-tags">' + [p.desk, (M.entities.find(e => e.id === p.entity) || {}).name, p.rating !== '—' ? 'рейтинг ' + K.ratingText(p.rating, p.ratingInfo) : null, p.tradedToday ? 'сделки сегодня' : null, p.offReport ? 'вне отчёта позиций' : null, p.reportedCcy || null, priceTag || (p.quality && p.quality !== 'exact' ? 'оценка: ' + p.quality : null)].filter(t => t && t !== '—').map(t => '<span class="k-tag">' + esc(t) + '</span>').join('') + '</div>' +
       (p.notValued && p.estReason ? '<div class="k-note" style="overflow-wrap:anywhere;margin:8px 0"><b>Причина отсутствия оценки:</b> ' + esc(p.estReason) +
         // TDM#589: что сделать и где это исправить — тот же текст, что в «Чего нет в данных»
         (p.whyNot && p.whyNot.todo ? '<br><b>Что сделать:</b> ' + esc(p.whyNot.todo) : '') +
@@ -3974,6 +4026,7 @@
       (p.legs && p.legs.length ? '<div class="k-sec">Ноги сделки <span class="sp"></span><span class="mut3" style="text-transform:none;letter-spacing:0">' + p.legs.length + '</span></div>' + K.legsHtml(p) : '') +
       K.dayTradesBlock(p) +  // «Сделки за день» (TDM#726): куплено, продано, средние цены, нетто; нет сделок — блока нет
       '<div class="k-sec">PnL <span class="sp"></span><span class="mut3" style="text-transform:none;letter-spacing:0">тыс ₽</span></div>' +
+      (isBond ? K.fieldsHtml([['Цена D−1 → D', K.pricePairHtml(p), true]]) : '') +
       K.pnlWhyNote(p) + K.pnlAssumeNote(p) + '<div class="k-fields">' + [['Итого день', pn.total], ['Кэрри', pn.carry, K.tips.carry], ['Фондирование', pn.funding, K.tips.funding], ['Ставки', pn.rates], ['Спред', pn.spread], ...yieldFields, ['FX', pn.fx, K.tips.fx], ['Сделки', pn.trading], ['Прочее', pn.other], ['MTD', p.pnlMtd], ['YTD', p.pnlYtd]].map(([l, v, tip]) => '<div><div class="l">' + K.hint(l, tip) + '</div><div class="v ' + f.cls(v) + '">' + (v == null ? '<span class="mut3">—</span>' : Math.abs(v) >= 1e7 ? f.mns(v, 1) + ' <small>mm ₽</small>' : f.ks(v) + ' <small>тыс ₽</small>') + '</div></div>').join('') + '</div>' + K.fundingLine(p) +
       '<div class="k-sec">История <span class="sp"></span><span class="hunit" style="margin-right:6px"></span><span class="hseg"></span></div><div class="hchart" style="height:230px"></div><div class="hnote mut3" style="font-size:11.5px;line-height:1.45;margin:4px 0 0"></div>' +
       '<div class="k-sec">Риск по бакетам <span class="sp"></span><span class="mut3" style="text-transform:none;letter-spacing:0">тыс ₽/бп</span></div><div class="rchart" style="height:200px"></div>' +
@@ -4757,11 +4810,11 @@
     pending: 'ждёт прогона', unknown: 'нет сведений о прогоне', off: 'расчёт по сделкам дня выключен' };
   K.TRADE_ORIGIN = { file: 'из папки с отчётами', feed: 'фид сервисов адаптера', history: 'догрузка прошлых дат', request: 'загрузка по запросу' };
   // «Цена оценки» сделки (TDM#751): чистая цена оценки прогона, % номинала, от которой считается PnL сделки; откуда она
-  // (сервер: pnl/new_trades.py MARK_ORIGINS): модель, внутридневной срез (последняя цена среза), закрытие (цена закрытия и
-  // средневзвешенная, когда закрытия нет), отчёт, номинал (допущение), устаревшая цена (последняя цена более раннего дня;
+  // (сервер: pnl/new_trades.py MARK_ORIGINS): модель, внутридневной срез, закрытие,
+  // средневзвешенная, отчёт, номинал (допущение), устаревшая цена (последняя цена более раннего дня;
   // mark_date — её дата)
   K.TRADE_MARK_ORIGIN = { model: 'модель', intraday: 'внутридневной срез', close: 'закрытие', report: 'отчёт', par: 'номинал (допущение)',
-    stale: 'устаревшая цена', mixed: 'разные у сделок' };
+    waprice: 'средневзвешенная', stale: 'устаревшая цена', mixed: 'разные у сделок' };
   K.tradeMarkOrigin = (origin, date) => origin === 'stale' && date ? 'последняя цена от ' + date.slice(8, 10) + '.' + date.slice(5, 7) : K.TRADE_MARK_ORIGIN[origin] || origin;
   K.tradeMarkTitle = (origin, date) => 'Цена оценки: чистая цена, по которой прогон оценил бумагу, % номинала (как цена сделки); PnL сделки считается от неё' +
     (origin ? '. Откуда: ' + K.tradeMarkOrigin(origin, date) : '');
