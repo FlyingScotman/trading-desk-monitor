@@ -358,13 +358,14 @@ def test_position(period_client):
     assert missing == {"position": None, "days": []}
 
 
-def test_position_quantity_change_hides_previous_row():
+def test_position_quantity_change_hides_only_previous_dv01():
     rows = [{"date": date(2026, 10, d), "runId": d, "book": "B", "positionId": "P", "name": "P", "instrument": "I",
              "ccy": "RUB", "quantity": q, "clean": 100.0 + d, "ytm": 10.0, "dv01": -1.0, "cs01": 0.0, "pv": 1.0,
              "pnl": {"carry": 1.0}, "runPrevDate": date(2026, 10, d - 1)} for d, q in [(2, 1.0), (3, 2.0), (4, 2.0)]]
     out = position_days(rows, [date(2026, 10, d) for d in (2, 3, 4)])
     i = [d["inputs"] for d in out["days"]]
-    assert i[1]["source"] == "previous_row" and i[1]["cleanPrev"] is None and i[1]["quantityPrev"] == 1.0
+    assert i[1]["source"] == "previous_row" and i[1]["cleanPrev"] == 102.0 and i[1]["quantityPrev"] == 1.0
+    assert i[1]["ytmPrev"] == 10.0 and i[1]["dv01Prev"] is None
     assert i[2]["cleanPrev"] == 103.0 and out["days"][1]["events"] == ["количество изменилось"]
     assert all(d["reportFrom"] is None for d in out["days"])
 

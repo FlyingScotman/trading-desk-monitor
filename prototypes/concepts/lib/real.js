@@ -837,13 +837,13 @@
     });
   };
   M.hasDeep = id => id in deepCache;
-  const OPT = ['zspr', 'dm', 'dmPx', 'icpi', 'ir', 'bei', 'cpi', 'ofzSpr', 'ofzRuo', 'dmNote', 'yieldNote'];
+  const OPT = ['zspr', 'dm', 'dmPx', 'icpi', 'ir', 'bei', 'cpi', 'ofzSpr', 'ofzRuo', 'dmNote', 'yieldNote', 'valuationPrice'];
   M.posHistory = function (id, opts) {
     if (opts && opts.deep && deepCache[id] && deepCache[id].dates.length) return conv(deepCache[id], { deep: true }, id);
     const p = M.pos[id], s = histCache[id];
     if (!s || !s.dates.length) {
       const c = {}; Object.keys(p.dv01ByCurve).forEach(id => { if (p.dv01ByCurve[id] && (id !== 'RUB OFZ' || M.ofzView === 'kbd')) c[id] = [p.dv01ByCurve[id]]; });  // ОФЗ-ИН: basis01 = 0
-      return { dates: [M.asOf], price: [p.price], ytm: [p.ytm], spr: [p.gspread], notional: [p.notional], dv01: [p.dv01], cs01: [p.cs01], basis: [p.basis01], mv: [M.deal(p) ? Math.abs(p.notionalRub) : p.mv], curves: c, bench: [p.ccy === 'RUB' ? curveAt('OFZ', p.tenor) : null], fromRuns: true };
+      return { dates: [M.asOf], price: [p.price], valuationPrice: [p.price], ytm: [p.ytm], spr: [p.gspread], notional: [p.notional], dv01: [p.dv01], cs01: [p.cs01], basis: [p.basis01], mv: [M.deal(p) ? Math.abs(p.notionalRub) : p.mv], curves: c, bench: [p.ccy === 'RUB' ? curveAt('OFZ', p.tenor) : null], fromRuns: true };
     }
     return conv(s, null, id);
   };

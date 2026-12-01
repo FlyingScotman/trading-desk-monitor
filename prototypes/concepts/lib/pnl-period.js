@@ -579,12 +579,29 @@
     if (has('reported')) keys.push('reported');
     return keys;
   }
-  // one row of E's day table: inputs of D−1 and D, Δ yield and Δ spread in bp (null without both ends), the interval
+  function periodPrice(K, p) {
+    const a = p.priceStart, b = p.priceEnd;
+    const pair = K.pricePair({
+      prevPrice: a?.price, prevPriceOrigin: a?.origin, prevPriceDate: a?.priceDate,
+      price: b?.price, priceOrigin: b?.origin, priceDate: b?.priceDate,
+    }, { from: a?.date, to: b?.date });
+    const short = m => m?.date ? K.f.date(m.date).slice(0, 5) : '';
+    const atPrice = v => v == null ? '' : ' по ' + K.nfNum('price', v);
+    const start = a?.bought ? 'куплена ' + short(a) + atPrice(a.price) : (a?.entered ? 'появилась ' : '') + short(a);
+    const end = b?.sold ? 'продана ' + short(b) + atPrice(b.soldPrice) : (b?.closed ? 'закрыта ' : '') + short(b);
+    const sale = b?.soldPrice == null ? '' : 'Средняя цена продажи ' + K.nfNum('price', b.soldPrice) + ' % ном.';
+    return { text: pair.text, detail: [start, end].filter(Boolean).join(' → '), tip: [pair.tip, sale].filter(Boolean).join(' · ') };
+  }
+
+  // one row of E's day table: inputs of D−1 and D, price move in pp, yield and spread moves in bp, the interval
   const dDiff = (a, b, k) => (num(a) && num(b) ? (b - a) * k : null);
   function dayRow(d) {
     const i = d.inputs || {};
     return { date: d.date, prevDate: d.prevDate, cal: d.prevDate ? dayDiff(d.prevDate, d.date) : null, src: i.source || null, reportFrom: d.reportFrom || null,
-      cleanPrev: num(i.cleanPrev) ? i.cleanPrev : null, clean: num(i.clean) ? i.clean : null, dy: d.yieldInputs?.dy_bp ?? dDiff(i.ytmPrev, i.ytm, 100), dz: dDiff(i.zPrev, i.z, 1),
+      cleanPrev: num(i.cleanPrev) ? i.cleanPrev : null, clean: num(i.clean) ? i.clean : null,
+      priceOrigin: i.priceOrigin, priceDate: i.priceDate, prevPriceOrigin: i.prevPriceOrigin, prevPriceDate: i.prevPriceDate,
+      priceChg: num(d.priceChg) ? d.priceChg : null, ytmPrev: num(i.ytmPrev) ? i.ytmPrev : null,
+      dy: d.yieldInputs?.dy_bp ?? dDiff(i.ytmPrev, i.ytm, 100), dz: dDiff(i.zPrev, i.z, 1),
       dv01: num(i.dv01) ? i.dv01 : null, quantity: num(i.quantity) ? i.quantity : null, quantityPrev: num(i.quantityPrev) ? i.quantityPrev : null,
       total: num(d.total) ? d.total : null, ratesLinear: num(d.ratesLinear) ? d.ratesLinear : null, gap: num(d.grossCheck) ? d.grossCheck : null,
       events: d.events || [], noPnl: d.noPnl || null, day: d };
@@ -640,7 +657,7 @@
 
   const api = { COMPONENTS, BY_KEY, DERIVED, MODES, BT_MODES, COMPONENT_MODES, CARRY_MODES, PRESETS, GROUPS, NO_CURVE, NO_RATING, MIN_CONTRIB,
     colour, tint, signedBp, curveGrids, linearVsExact, curveSeries, curvePositions, LIN_WARN_PCT, LIN_WARN_ABS,
-    SEV, THR_DEFAULT, thrQuery, covers, findingsIndex, worstSev, positionList, otherBooks, dayColumns, dayRow, daySince, calendar, heatmap, HEAT_ROWS, VALUE_KIND, checkCards,
+    SEV, THR_DEFAULT, thrQuery, covers, findingsIndex, worstSev, positionList, otherBooks, periodPrice, dayColumns, dayRow, daySince, calendar, heatmap, HEAT_ROWS, VALUE_KIND, checkCards,
     sumAvail, sumAll, val, srcVal, coverage, coverText, splitOk, splitCover, hasCoupon, hasSplit, anySplit, noSplit, linCover, sumAggs,
     addDays, dayDiff, presetRange, weekdays, autoGran, isoWeek, makeBuckets, bucketAggs, bucketHasMarket, periodDates, dayAxis, cumulate, calDays, perCalDay,
     prepare, componentRows, carryDefs, attrDefs, ratesDefs, visibleRows, groupRows, rowsFor, chartRows, waterfallItems, contrib, nullReasons, stackItems, STACK_GROUPS,

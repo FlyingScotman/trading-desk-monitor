@@ -18,8 +18,10 @@ from typing import Any
 from psycopg.rows import dict_row
 from rub_fixed_income import RISK_BUCKETS
 
+from ..pnl.new_trades import price_provenance
 from ..pnl.reasons import REPORTED_METHOD, UNRECORDED, no_pnl_reason_text
 from ..publish.summary import kind_of
+from ..store import DEFAULT_RUNS
 from .pnl_history import (
     KEYS,
     OPTIONAL_COMPONENTS,
@@ -53,19 +55,23 @@ DROP_EXTRA = "ARRAY['prev', 'rates_linear_curves', 'curve_moves_bp']"
 
 KIND_COLUMNS = """p.fact->>'instr_type' AS "instrType", p.fact->>'segment' AS segment,
  p.fact->>'coupon_type' AS "couponType", p.fact->>'spread_curve' AS curve,
- p.fact->'extra'->'rating'->>'grade' AS rating, COALESCE(p.fact->'extra'->'reported'->>'x_product_group',
- p.fact->'extra'->'reported'->'x'->>'x_product_group') AS "productGroup", r.prev_date AS "runPrevDate\""""
-TRIMMED_PNL = f"""((p.pnl - 'extra'::text) || jsonb_build_object('extra', (p.pnl->'extra') - {DROP_EXTRA})) AS pnl"""
-PERIOD_COLUMNS = KIND_COLUMNS + f""", {TRIMMED_PNL}, p.pv_rub AS pv,
- p.fact->'extra'->'funding'->'lines' AS "fundingLines\""""
+ p.fact #>> '{extra,rating,grade}' AS rating, COALESCE(p.fact #>> '{extra,reported,x_product_group}',
+ p.fact #>> '{extra,reported,x,x_product_group}') AS "productGroup", r.prev_date AS "runPrevDate\""""
+TRIMMED_PNL = f"""jsonb_set(p.pnl, '{{extra}}', COALESCE((p.pnl->'extra') - {DROP_EXTRA}, 'null'::jsonb)) AS pnl"""
+PRICE_SOURCE_COLUMNS = """p.quality, p.fact #>> '{extra,price_basis}' AS price_basis,
+ CASE WHEN p.quality = 'stale_price' THEN p.fact #> '{extra,assumptions}' END AS assumptions"""
+# Keep the price as text on the year scan. Only the positions' boundary marks need conversion.
+PERIOD_COLUMNS = KIND_COLUMNS + f""", {TRIMMED_PNL}, p.pv_rub AS pv, p.quantity,
+ p.fact->>'price' AS clean, {PRICE_SOURCE_COLUMNS}, p.fact #> '{{extra,funding,lines}}' AS "fundingLines\""""
 CURVES_COLUMNS = """p.fact->>'spread_curve' AS curve, p.fact->'risk' AS risk, (p.pnl->>'rates')::float8 AS rates,
  (p.pnl->'extra'->>'rates_linear')::float8 AS "ratesLinear", p.pnl->'extra'->'rates_linear_curves' AS "linearCurves",
  (p.pnl->'extra'->>'rates_linear_ruonia')::float8 AS "linearRuonia",
  (p.pnl->'extra'->>'rates_linear_basis')::float8 AS "linearBasis",
  p.pnl->'extra'->'prev'->'ofz_ruonia_risk' AS "ruoniaRisk", p.pnl->'extra'->'curve_moves_bp' AS moves,
  p.fact->'extra'->'ofz_ruonia01' IS NOT NULL AS "ofzRuonia\""""
-POSITION_COLUMNS = KIND_COLUMNS + """, p.pnl, p.pv_rub AS pv, p.dv01_rub AS dv01, p.cs01_rub AS cs01,
- p.quantity, (p.fact->>'price')::float8 AS clean, (p.fact->>'ytm')::float8 AS ytm, p.fact->>'maturity' AS maturity,
+POSITION_COLUMNS = KIND_COLUMNS + f""", p.pnl, p.pv_rub AS pv, p.dv01_rub AS dv01, p.cs01_rub AS cs01,
+ p.quantity, (p.fact->>'price')::float8 AS clean, {PRICE_SOURCE_COLUMNS},
+ (p.fact->>'ytm')::float8 AS ytm, p.fact->>'maturity' AS maturity,
  p.fact->'extra'->>'offer_date' AS "offerDate", p.fact->'extra'->>'offer_kind' AS "offerKind\""""
 ORDER_BY = ' ORDER BY d.date, d.book, d."positionId"'
 
@@ -193,12 +199,67 @@ def identity(r: dict[str, Any], gov: frozenset[str]) -> dict[str, Any]:
             "curve": r.get("curve"), "rating": r.get("rating"), "issuer": r.get("issuer")}
 
 
+def _price_origin(row: dict[str, Any]) -> tuple[str | None, str | None]:
+    return price_provenance({"price": row.get("clean"),
+                             "extra": {k: row.get(k) for k in ("quality", "price_basis", "assumptions")}}, row["date"])
+
+
+def _mark(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if row is None or not _bond(row) or row.get("clean") is None:
+        return None
+    origin, quoted = _price_origin(row)
+    return {"price": float(row["clean"]), "date": row["date"], "origin": origin, "priceDate": quoted}
+
+
+def _pnl_extra(row: dict[str, Any]) -> dict[str, Any]:
+    return (row.get("pnl") or {}).get("extra") or {}
+
+
+def _trades_on(extra: dict[str, Any], side: str) -> list[dict[str, Any]]:
+    return [t for t in extra.get("trades") or () if t.get("side") == side]
+
+
+def _trade_price(trades: Iterable[dict[str, Any]]) -> float | None:
+    """Quantity-weighted clean execution price of the priced trades on that side."""
+    priced = [(abs(q), p) for t in trades if (q := _num(t.get("quantity"))) and math.isfinite(q)
+              and (p := _num(t.get("price_pct"))) is not None and math.isfinite(p)]
+    return math.fsum(q * p for q, p in priced) / math.fsum(q for q, _ in priced) if priced else None
+
+
+def _start_price(row: dict[str, Any], first_date: date, previous: dict[str, Any] | None,
+                 has_previous_run: bool) -> dict[str, Any] | None:
+    if not _bond(row):
+        return None
+    extra = _pnl_extra(row)
+    if extra.get("start_quantity") != 0 and previous is not None and previous.get("quantity") != 0:
+        return _mark(previous)
+    if buys := _trades_on(extra, "buy"):
+        price = _trade_price(buys)
+        return {"price": price, "date": row["date"], "origin": "trade" if price is not None else None,
+                "priceDate": None, "bought": True}
+    if row.get("clean") is not None and (extra.get("start_quantity") == 0 or has_previous_run or row["date"] > first_date):
+        return {"price": None, "date": row["date"], "origin": None, "priceDate": None, "entered": True}
+    return None
+
+
+def _end_price(row: dict[str, Any], last_date: date | None) -> dict[str, Any] | None:
+    mark = _mark(row)
+    disappeared = last_date is not None and row["date"] < last_date
+    if mark is not None and (disappeared or row.get("quantity") == 0):
+        if sells := _trades_on(_pnl_extra(row), "sell"):
+            mark.update(sold=True, soldPrice=_trade_price(sells))
+        elif disappeared:
+            mark["closed"] = True
+    return mark
+
+
 class Position:
-    def __init__(self, n_buckets: int) -> None:
+    def __init__(self, n_buckets: int, price_start: dict[str, Any] | None) -> None:
         self.agg = Agg()
         self.row: dict[str, Any] = {}
         self.first: date | None = None
         self.last: date | None = None
+        self.price_start = price_start
         self.pv = Sum()
         self.cal_days: int | None = None
         self.rate, self.weight = Sum(), Sum()
@@ -238,6 +299,7 @@ class Position:
         w = self.weight.value()
         return {**identity(self.row, gov), "firstDate": self.first, "lastDate": self.last,
                 "closed": last_run is not None and self.last is not None and self.last < last_run,
+                "priceStart": self.price_start, "priceEnd": _end_price(self.row, last_run),
                 "pvAvg": self.pv.value() / self.pv.n if self.pv.n else None, "calDays": self.cal_days,
                 "fundingRatePct": self.rate.value() / w if w else None,
                 "buckets": [self.buckets[i].value() if i in self.buckets else None for i in range(self.n)],
@@ -248,11 +310,14 @@ class Position:
 class Period:
     """One pass over the rows of a period: by day (run date), by position and bucket."""
 
-    def __init__(self, start: date, end: date, gran: str) -> None:
+    def __init__(self, start: date, end: date, gran: str, runs: list[dict[str, Any]],
+                 prior: dict[date, dict[tuple[str, str], dict[str, Any]]]) -> None:
         self.buckets = buckets(start, end, gran)
         self.edges = [b["from"] for b in self.buckets]
         self.days: dict[date, tuple[dict[str, Any], Agg, dict[str, Sum]]] = {}
         self.positions: dict[tuple[str, str], Position] = {}
+        self.first_date = runs[0]["business_date"] if runs else start
+        self.previous = prior.get(runs[0]["prev_date"]) if runs else None
         self.seen: set[str] = set()
         self.factors: dict[Any, dict[str, Sum]] = {}  # ratesByFactor (TDM#437) by date and by (book, position)
 
@@ -267,7 +332,9 @@ class Period:
         curves.setdefault(r.get("curve") or "", Sum()).add(comp["rates"])
         key = (r["book"], r["positionId"])
         if key not in self.positions:
-            self.positions[key] = Position(len(self.buckets))
+            previous = self.previous.get(key) if self.previous is not None and d == self.first_date else None
+            start = _start_price(r, self.first_date, previous, self.previous is not None)
+            self.positions[key] = Position(len(self.buckets), start)
         self.positions[key].add(r, a, comp, d, bisect.bisect_right(self.edges, d) - 1)
         self.add_factors((d, key), r, comp["rates"])
 
@@ -330,19 +397,41 @@ def _scan(con, scope: dict[str, Any], filters: dict[str, Any], position: tuple[s
         yield from cursor
 
 
-def _last_run(scope: dict[str, Any], anchor: dict[str, Any]) -> date | None:
-    dates = [r["business_date"] for r in scope["runs"] if not scope["separate"] or r["run_id"] != anchor["run_id"]]
-    return max(dates) if dates else None
+def _previous_rows(con, dates: set[date | None], position: tuple[str, str] | None = None
+                   ) -> dict[date, dict[tuple[str, str], dict[str, Any]]]:
+    """One lookup of the boundary runs, without the period's dimension joins or PnL."""
+    if not (wanted := sorted(d for d in dates if d is not None)):
+        return {}
+    on = " AND p.book_id = %(book)s AND p.position_id = %(pid)s" if position else ""
+    args: dict[str, Any] = {"dates": wanted}
+    if position:
+        args.update(book=position[0], pid=position[1])
+    out: dict[date, dict[tuple[str, str], dict[str, Any]]] = {}
+    for r in con.execute(
+        f"""SELECT r.business_date AS date, p.book_id AS book, p.position_id AS "positionId", p.quantity,
+          p.fact->>'instr_type' AS "instrType", (p.fact->>'price')::float8 AS clean, {PRICE_SOURCE_COLUMNS},
+          (p.fact->>'ytm')::float8 AS ytm, p.dv01_rub AS dv01
+          FROM run r LEFT JOIN run_position p ON p.run_id = r.run_id{on}
+          WHERE r.business_date = ANY(%(dates)s) AND r.run_id IN ({DEFAULT_RUNS})""", args,
+    ):
+        rows = out.setdefault(r["date"], {})
+        if r["positionId"] is not None:
+            rows[(r["book"], r["positionId"])] = r
+    return out
 
 
 def period(con, anchor: dict[str, Any], start: date, end: date, gran: str, filters: dict[str, Any],
            catalogue: bool = True) -> dict[str, Any]:
     scope = period_runs(con, anchor, start, end)
-    acc, apart = Period(start, end, gran), Period(anchor["business_date"], anchor["business_date"], "day")
+    runs = scope["runs"][:-1] if scope["separate"] else scope["runs"]
+    separate = [anchor] if scope["separate"] else []
+    prior = _previous_rows(con, {rs[0]["prev_date"] for rs in (runs, separate) if rs})
+    acc = Period(start, end, gran, runs, prior)
+    apart = Period(anchor["business_date"], anchor["business_date"], "day", separate, prior)
     for r in _scan(con, scope, filters, None, PERIOD_COLUMNS, "pnl_period_rows"):
         (apart if scope["separate"] and r["runId"] == anchor["run_id"] else acc).add(r)
     gov = gov_issuers(con, scope["ids"])
-    out = acc.result(gov, _last_run(scope, anchor))
+    out = acc.result(gov, runs[-1]["business_date"] if runs else None)
     names = curve_names(con, scope["ids"])
     used = sorted({p["curve"] for p in out["positions"] if p["curve"]})
     body = {"from": start, "to": end, "gran": gran, "anchorRunId": anchor["run_id"], "currency": "RUB",
@@ -632,7 +721,8 @@ def _fmt(d: date | None) -> str:
     return f"{d:%d.%m.%Y}" if d else "—"
 
 
-def position_days(rows: Iterable[dict[str, Any]], run_dates: list[date], gov: frozenset[str] = frozenset()
+def position_days(rows: Iterable[dict[str, Any]], run_dates: list[date], gov: frozenset[str] = frozenset(),
+                  boundary: dict[str, Any] | None = None, has_previous_run: bool = False,
                   ) -> dict[str, Any]:
     """One position's rows, by run date, with the inputs of D and D-1 and its events; ``run_dates``: the period's
     runs in order (appearance, absence and the previous run's row)."""
@@ -645,10 +735,11 @@ def position_days(rows: Iterable[dict[str, Any]], run_dates: list[date], gov: fr
         i = index.get(d)
         ident = identity(r, gov)
         a, comp = components(r.get("pnl"))
-        extra = (r.get("pnl") or {}).get("extra") or {}
+        extra = _pnl_extra(r)
         prev_date = _date(a["prevDate"]) or r.get("runPrevDate")
-        previous = prev_row if (prev_row is not None and i is not None and i > 0
-                                and prev_row["date"] == run_dates[i - 1]) else None
+        previous = boundary if i == 0 else (
+            prev_row if (prev_row is not None and i is not None and i > 0 and prev_row["date"] == run_dates[i - 1])
+            else None)
         saved = extra.get("prev") if isinstance(extra.get("prev"), dict) else None
         if saved is not None:
             source, cp, yp, dp, qp = ("prev", _num(saved.get("clean_pct")), _num(saved.get("ytm_pct")),
@@ -656,9 +747,27 @@ def position_days(rows: Iterable[dict[str, Any]], run_dates: list[date], gov: fr
         elif previous is not None:
             same = previous["quantity"] == r["quantity"]
             source, qp = "previous_row", previous["quantity"]
-            cp, yp, dp = ((previous["clean"], previous["ytm"], previous["dv01"]) if same else (None, None, None))
+            cp, yp, dp = previous["clean"], previous["ytm"], previous["dv01"] if same else None
         else:
             source = cp = yp = dp = qp = None
+        clean = r.get("clean")
+        origin = quoted = prev_origin = prev_quoted = None
+        price_chg = None
+        if _bond(r):
+            origin, quoted = _price_origin(r)
+            if cp is not None:
+                # The saved inputs can be from a different valuation than the published row.
+                if previous is not None and (saved is None or (
+                    previous["date"] == prev_date and previous["clean"] is not None
+                    and math.isclose(cp, previous["clean"], rel_tol=0, abs_tol=0.00005)
+                    and extra.get("prev_price_basis") in (None, previous.get("price_basis"))
+                )):
+                    prev_origin, prev_quoted = _price_origin(previous)
+                elif prev_date is not None:
+                    prev_origin, prev_quoted = _price_origin(
+                        {"date": prev_date, "clean": cp, "price_basis": extra.get("prev_price_basis")})
+                if clean is not None:
+                    price_chg = clean - cp
         events = []
         if i is not None and i > 0 and run_dates[i - 1] not in have:
             events.append("позиция появилась" if not days else f"позиция снова в прогоне после {_fmt(run_dates[i - 1])}")
@@ -679,22 +788,33 @@ def position_days(rows: Iterable[dict[str, Any]], run_dates: list[date], gov: fr
                      "noPnl": {"reason": no_pnl.get("reason"), "detail": no_pnl.get("detail"),
                                "text": no_pnl_why(no_pnl)} if no_pnl else None,
                      "total": a["total"], "c": comp, "ratesLinear": _num(extra.get("rates_linear")),
-                     "grossCheck": a["grossCheck"],
-                     "inputs": {"source": source, "cleanPrev": cp, "clean": r.get("clean"), "ytmPrev": yp,
+                     "grossCheck": a["grossCheck"], "priceChg": price_chg,
+                     "inputs": {"source": source, "cleanPrev": cp, "clean": clean, "ytmPrev": yp,
+                                "priceOrigin": origin, "priceDate": quoted,
+                                "prevPriceOrigin": prev_origin, "prevPriceDate": prev_quoted,
                                 "ytm": r.get("ytm"), "zPrev": _num(extra.get("z0_bp")), "z": _num(extra.get("z1_bp")),
                                 "dv01Prev": dp, "dv01": r.get("dv01"), "cs01": r.get("cs01"), "quantityPrev": qp,
                                 "quantity": r.get("quantity"), "pv": r.get("pv")},
                      **({"yieldInputs": y} if isinstance(y := extra.get("yield_inputs"), dict) else {}),
                      "events": events})
         prev_row = r
-    return {"position": ident, "days": days}
+    if not rows:
+        return {"position": ident, "days": days}
+    first_date = run_dates[0] if run_dates else rows[0]["date"]
+    return {"position": ident, "days": days,
+            "priceStart": _start_price(rows[0], first_date, boundary if first_date == rows[0]["date"] else None,
+                                       has_previous_run),
+            "priceEnd": _end_price(rows[-1], run_dates[-1] if run_dates else None)}
 
 
 def position(con, anchor: dict[str, Any], start: date, end: date, filters: dict[str, Any],
              book: str, position_id: str) -> dict[str, Any]:
     scope = period_runs(con, anchor, start, end)
-    period_ids = {r["run_id"] for r in scope["runs"] if not scope["separate"] or r["run_id"] != anchor["run_id"]}
+    runs = scope["runs"][:-1] if scope["separate"] else scope["runs"]
+    period_ids = {r["run_id"] for r in runs}
     rows = [r for r in _scan(con, scope, filters, (book, position_id), POSITION_COLUMNS, "pnl_position_rows")
             if r["runId"] in period_ids]
-    return position_days(rows, [r["business_date"] for r in scope["runs"] if r["run_id"] in period_ids],
-                         gov_issuers(con, scope["ids"]))
+    previous_date = runs[0]["prev_date"] if rows else None
+    prior = _previous_rows(con, {previous_date}, (book, position_id)).get(previous_date) if previous_date else None
+    return position_days(rows, [r["business_date"] for r in runs], gov_issuers(con, scope["ids"]),
+                         prior.get((book, position_id)) if prior is not None else None, prior is not None)

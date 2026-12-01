@@ -256,17 +256,32 @@ tr.row.sel td { background: var(--accent-bg); }
   let topTbl = null;
   const yLast = (p, x) => x.ytm[LAST] != null ? x.ytm[LAST] : p.ytm;
   const pLast = (p, x) => x.price[LAST] != null ? x.price[LAST] : p.price;
+  const comparePrice = (p, x, i) => {
+    if (M.deal(p)) return { value: null, source: 'Цена в % номинала доступна для облигаций' };
+    const mark = x.valuationPrice?.[i];
+    if (mark != null) return { value: mark, source: M.source === 'real' ? 'Цена оценки прогона' : 'Демонстрационная цена' };
+    const close = x.price[i];
+    return close != null ? { value: close, source: 'Закрытие MOEX · нет цены оценки прогона' }
+      : { value: null, source: 'Нет цены оценки прогона и закрытия MOEX' };
+  };
+  const priceCol = (key, label, title) => ({
+    key, label, title, num: true, unit: '% ном.', nf: K.NF.price,
+    fmt: (v, r) => '<span title="' + esc(r[key + 'Source']) + '">' + K.nfNum('price', v) + '</span>',
+    csvFmt: K.nfFn('price'),
+  });
   function topRows() {
     const L = K.list(), i0 = st.cmp, h = p => H[p.id];
     return L.map(p => {
       const x = h(p);
+      const p1 = comparePrice(p, x, i0), p2 = comparePrice(p, x, LAST);
       return Object.assign(Object.create(p), {
         dNot: x.notional[LAST] - x.notional[i0], not0: x.notional[i0],
         dDv: V.dv01(p, LAST) - V.dv01(p, i0), dMv: V.mv(p, LAST) - V.mv(p, i0),
-        // сегодня без закрытия MOEX (прогон внутри дня): доходность и цена — из прогона; нет значения — нет и разницы
+        // Сегодня без закрытия MOEX (прогон внутри дня): доходность из прогона.
         dY: x.ytm[i0] != null && yLast(p, x) != null && !M.deal(p) ? (yLast(p, x) - x.ytm[i0]) * 100 : null,
         dS: x.spr[i0] != null && x.spr[LAST] != null ? x.spr[LAST] - x.spr[i0] : null,
-        dP: x.price[i0] != null && pLast(p, x) != null ? pLast(p, x) - x.price[i0] : null,
+        price1: p1.value, price1Source: p1.source, price2: p2.value, price2Source: p2.source,
+        dP: K.priceChg({ prevPrice: p1.value, price: p2.value }),
       });
     }).filter(r => st.top !== 'trades' || r.dNot !== 0);
   }
@@ -289,6 +304,8 @@ tr.row.sel td { background: var(--accent-bg); }
         { key: 'dMv', label: 'ΔMV, mm ₽', num: true, fmt: v => Math.abs(v) < 5e5 ? '<span class="mut3">·</span>' : f.mns(v, 0), sum: true, sumFmt: v => f.mns(v, 0), unit: 'mm ₽', drillTitle: 'ΔMV за период' },
         { key: 'dY', label: 'Δдох., бп', num: true, fmt: v => v == null ? '<span class="mut3">—</span>' : f.bps(v), cls: v => f.cls(-v) },
         { key: 'dS', label: 'Δспред', num: true, unit: 'б.п.', fmt: v => v == null ? '<span class="mut3">—</span>' : f.bps(v), cls: v => f.cls(-v) },
+        priceCol('price1', 'Цена D₁', 'Цена на дату сравнения, % ном.'),
+        priceCol('price2', 'Цена D₂', 'Цена сейчас, % ном.'),
         { key: 'dP', label: 'Δ цены', num: true, unit: 'п.п.', nf: K.NF.priceChg, fmt: K.nfFn('priceChg'), cls: v => f.cls(v) },
       ],
     });
