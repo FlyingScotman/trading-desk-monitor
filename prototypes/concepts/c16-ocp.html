@@ -38,6 +38,23 @@
 .c16-days input[type="date"] { min-width: 130px; padding: 2px 6px; }
 .c16-chart.c16-pick { cursor: pointer; }
 .c16-ph { font-weight: 400; font-size: 12px; color: var(--fg-3); margin-left: 8px; white-space: nowrap; text-transform: none; letter-spacing: 0; }
+.ocpb { min-width: 0; }
+.ocpb-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.ocpb-dates input { min-width: 130px; }
+.ocpb [data-ocpb-check][data-state="partial"] { color: var(--warn); }
+.ocpb [data-ocpb-check][data-state="mismatch"] { color: var(--neg); }
+.ocpb-chart { height: 280px; }
+.ocpb-summary { margin-bottom: 8px; }
+.ocpb-scroll { overflow-x: auto; margin: 4px 0 8px; }
+.ocpb-scroll table { border-collapse: collapse; width: 100%; font-size: 12px; }
+.ocpb-scroll th, .ocpb-scroll td { border-bottom: 1px solid var(--line); padding: 5px 8px; text-align: right; }
+.ocpb-scroll th:first-child, .ocpb-scroll td:first-child { text-align: left; }
+.ocpb-scroll tbody td { vertical-align: top; }
+.ocpb-scroll td:not(:first-child) { font-variant-numeric: tabular-nums; }
+.ocpb details { padding: 4px 0; text-align: left; }
+.ocpb summary { cursor: pointer; }
+.ocpb-drift { margin: 8px 0; }
+.ocpb h4 { margin: 8px 0 4px; }
 @media (max-width: 520px) { .c16-dr td.n, .c16-dr th.n { width: 66px; } .c16-dr th.n { white-space: normal; } }
 </style>
 </head>
@@ -50,6 +67,7 @@
 <script src="lib/kit.js"></script>
 <script src="lib/instr.js"></script>
 <script src="lib/inbox-why.js"></script>
+<script src="lib/ocp-bridge.js"></script>
 <script>
 (function () {
   'use strict';
@@ -75,6 +93,7 @@
   // в нём сохранено и чего нет — «нет данных в прогоне этой даты» с причиной, без пересчёта по сегодняшним правилам).
   // Отчёта ОВП нет (no_report) — почему, по журналу входящих (TDM#445): GET ../api/v1/inbox/datasets/ocp, lib/inbox-why.js.
   const M = MOCK, K = KIT, f = K.f, esc = K.esc, h = K.h;
+  const bridge = OCP_BRIDGE.create(K);
   const bar = K.top({ title: 'C16 · ОВП' });
   ['[data-a=ofzview]', '[data-a=repr]'].forEach(s => { const e = bar && bar.querySelector(s); if (e) e.style.display = 'none'; });
   // фильтр шапки здесь не действует (TDM#533): чипы шапки приглушены, причина — в подсказке
@@ -148,14 +167,9 @@
   const fmt = v => v == null ? '<span class="mut3">—</span>' : '<span class="' + f.cls(Math.round(v * 10)) + '">' + f.s(v, 1) + '</span>';
   // курс валюты, ₽ за единицу, выбранного источника на день; из отчёта ОВП (reportFx; старые прогоны — нет)
   const rate = (d, c) => { const x = (d.fx || {})[c]; return x ? x[S.rate] : null; };
-  const repRate = (d, c) => (d.reportFx || {})[c] || null;
   // USD-эквивалент через рубль (null — курса нет): курс валюты и курс USD — прогона, нет его — из отчёта ОВП
   // (владелец, 30.10.2026)
-  const toUsd = (v, c, d) => {
-    if (v == null) return null; if (c === 'USD') return v;
-    const a = rate(d, c) || repRate(d, c), u = rate(d, 'USD') || repRate(d, 'USD');
-    return a && u ? v * a / u : null;
-  };
+  const toUsd = (v, c, d) => OCP_BRIDGE.toUsd(v, c, d, S.rate);
   // валюта без курса прогона, пересчитанная по курсу отчёта ОВП (пометка «курса нет» — только у неё)
   const byReport = (c, d) => c !== 'USD' && !rate(d, c) && toUsd(1, c, d) != null;
   const REP = 'Пересчитано по курсу из отчёта ОВП';
@@ -296,7 +310,7 @@
   }
 
   function panel(title) { const p = h('div', 'k-panel'); p.innerHTML = '<div class="hd"><h3>' + title + '</h3><span class="sp"></span><span class="m"></span></div><div class="bd"></div>'; return p; }
-  function msg(t) { H = null; if (chart) { chart.dispose(); chart = null; } view.innerHTML = '<div class="k-panel"><div class="c16-msg">' + t + '</div></div>'; }
+  function msg(t) { H = null; bridge.dispose(); if (chart) { chart.dispose(); chart = null; } view.innerHTML = '<div class="k-panel"><div class="c16-msg">' + t + '</div></div>'; }
   const errorBody = r => r.json().catch(() => null);
   const runGone = (r, j) => r.status === 404 && M.isRunGone(j);
 
@@ -405,6 +419,7 @@
 
   function render() {
     if (!H) return;
+    bridge.dispose();
     if (chart) { chart.dispose(); chart = null; }
     const days = H.days || [];
     const d = tableDay();
@@ -450,6 +465,8 @@
             (viaRep.includes(c) ? ' · <span title="' + REP + '">курса нет</span>' : '')) + '</div></div>').join('') + '</div>';
     }
     wrap.appendChild(sp);
+    const bridgePanel = h('section', 'k-panel ocpb');
+    wrap.appendChild(bridgePanel);
     if (d.state === 'no_report') wrap.appendChild(whyPanel(d.date));
     // TDM#672: строки кросс-пары без условий сделки, у которых валюта строки не первая валюта пары, в ОВП не входят — сервер называет их (unconfirmed)
     if (d.unconfirmed && (d.unconfirmed.items || []).length) {
@@ -496,6 +513,14 @@
     hp.querySelector('.bd').innerHTML = '<div class="c16-chart"></div>';
     wrap.appendChild(hp);
     view.appendChild(wrap);
+    bridge.mount(bridgePanel, {
+      current: d, previous: days.findLast(x => x.date < d.date && usable(x)), usable,
+      server, runId: H.runId ?? M.run?.id, history: H, unit: S.unit, source: S.rate, bookName, scope: K.ocpScope, selection: SF,
+      metadata: (day, doc) => {
+        const saved = days.find(x => x.date === day.date);
+        return saved ? { ...H.books, ...saved.books } : { ...H.books, ...doc.books, ...day.books };
+      },
+    });
     K.tableToolsAll(wrap);
 
     const D = days.filter(x => x.date > since(H.asOf, S.period));

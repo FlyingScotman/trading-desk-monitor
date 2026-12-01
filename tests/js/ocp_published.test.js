@@ -137,6 +137,8 @@ function page16(opt) {
     x.ctx.fetch = u => { asked.push(u); const body = u.includes('/history/ocp') ? opt.srv : opt.why || {}; return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) }); };
   }
   vm.runInContext(P('concepts/lib/inbox-why.js'), x.ctx);
+  // The bridge has its own DOM and route tests. Keep these assertions on C16's existing table and history.
+  x.ctx.OCP_BRIDGE = { ...require('../../prototypes/concepts/lib/ocp-bridge.js'), create: () => ({ mount() {}, dispose() {} }) };
   vm.runInContext(code, x.ctx);
   return Object.assign(x, { html: () => dump(x.view), chart: () => chart, segs, asked, code });
 }

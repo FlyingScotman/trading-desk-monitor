@@ -125,7 +125,8 @@ test('C16: a replaced run is explained on history, date selection and both drill
       assert.deepEqual(calls.sort(), [
         '/api/v1/history/ocp?run_id=' + ANCHOR,
         ...(view === 'page' ? [] : ['/api/v1/history/ocp/day?date=' + (view === 'date' ? outside : AS_OF) + '&run_id=' + ANCHOR]),
-        ...(view === 'drill' ? ['/api/v1/runs/' + latest.runId + '/ocp'] : []),
+        ...(view === 'drill' ? ['/api/v1/history/ocp/bridge?to=' + AS_OF + '&run_id=' + ANCHOR,
+          '/api/v1/runs/' + latest.runId + '/ocp'] : []),
       ].sort());
       assert.deepEqual(errors, []);
       await ctx.close();
