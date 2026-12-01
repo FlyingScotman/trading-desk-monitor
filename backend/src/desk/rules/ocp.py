@@ -977,6 +977,7 @@ line is any FX-exposed row (an equity, a fund, a deposit), which stays in the re
 OTHER_DERIVATIVE_GROUPS = ("cds", "cap", "floor", "swaption")
 """Words of the report's product group (``x_product_group``) that make a row an ``other`` derivative."""
 PARTS = ("base", "balances", "derivatives", "bonds", "trades", "outside")
+OcpItemsByLine = dict[int, dict[str, list[dict[str, Any]]]]
 PART_TEXT = {"base": "база: отчёт ОВП без деривативов", "balances": "остатки по счетам: книги нет в отчёте ОВП",
              "derivatives": "PV деривативов", "bonds": "переоценка облигаций", "trades": "сделки после базы",
              "outside": "вне отчёта"}
@@ -1516,7 +1517,7 @@ def published_day(comparisons: Sequence[Mapping[str, Any]], outside_report: Sequ
                   expired_futures: Mapping[tuple[str, str], Sequence[tuple[date, float | None]]] | None = None,
                   unconfirmed_futures: set[tuple[str, str]] | None = None,
                   excluded_futures: set[tuple[str, str]] | None = None,
-                  spot: Sequence[S.Deal] = ()
+                  spot: Sequence[S.Deal] = (), items_by_line: OcpItemsByLine | None = None
                   ) -> tuple[list[dict[str, Any]], list[str], list[dict[str, Any]], set[str]]:
     """The published OCP under ``report_base_plus_day`` (owner, 03.11.2026, TDM#531): (lines, notes, gaps, the books a
     report covers). Per (entity, book or None for an entity-level unit, currency), B the unit's ``valid_date``:
@@ -1630,8 +1631,11 @@ def published_day(comparisons: Sequence[Mapping[str, Any]], outside_report: Sequ
             if b not in winner or rank(key) > rank(winner[b]):
                 winner[b] = key
 
-    def line(sc: Mapping[str, Any], won: Iterable[str], ccy: str, amount: float, source: str, **kw: Any) -> None:
+    def line(sc: Mapping[str, Any], won: Iterable[str], ccy: str, amount: float, source: str, *,
+             items: dict[str, list[dict[str, Any]]] | None = None, **kw: Any) -> None:
         if ccy != policy.reporting_ccy and (amount or kw.get("reported") is not None or kw.get("fx_future_nominals")):
+            if items_by_line is not None and items is not None:
+                items_by_line[len(out)] = items
             out.append({"entity": sc["entity"], "book_id": sc["book_id"], "books": sorted(won), "ccy": ccy,
                         "amount": amount, "source": source, "components": kw.pop("components", []),
                         "outside": kw.pop("outside", {}), "reported": kw.pop("reported", None),
@@ -1849,6 +1853,7 @@ def published_day(comparisons: Sequence[Mapping[str, Any]], outside_report: Sequ
             if day is not None:
                 items["trades"] += [{"kind": "trade", "trade_id": t.trade_id, "book_id": t.book_id, "leg": t.leg,
                                      "trade_date": t.trade_date, "amount": t.amount,
+                                     **({"position_id": t.position_id} if t.position_id else {}),
                                      **({"asset": t.asset} if t.asset else {}),
                                      **({"value_date": t.value_date} if t.value_date else {}),
                                      **({"note": t.note} if t.note else {})}
@@ -1931,12 +1936,16 @@ def published_day(comparisons: Sequence[Mapping[str, Any]], outside_report: Sequ
             has_report = bool(c) or bool(items["base"])
             included = {i["position_id"]: n for i in items["derivatives"] + items["outside"]
                         if (n := futures.get((i.get("book_id"), ccy), {}).get(i.get("position_id"))) is not None}
-            line(sc, won, ccy, total, REPORT,
+            contributions = {p: _bounded(v) for p, v in items.items() if v}
+            if trades := contributions.get("trades"):
+                # The full trade items carry position_id. Keep the existing published trade shape.
+                trades["items"] = [{k: v for k, v in item.items() if k != "position_id"} for item in trades["items"]]
+            line(sc, won, ccy, total, REPORT, items=items,
                  components=[k for k in COMPONENTS if added.get(k)], outside={k: v for k, v in added.items() if v},
                  reported=parts["base"] if has_report else 0.0 if sc["absent"] else None,
                  base_date=_iso(sc["valid_date"]),
                  set_id=sc["set_id"], base_kind=BASE_ABSENT if sc["absent"] else BASE_SPLIT if split else BASE_WHOLE,
-                 parts=parts, contributions={p: _bounded(v) for p, v in items.items() if v}, fallback=fallback,
+                 parts=parts, contributions=contributions, fallback=fallback,
                  **({"fx_future_nominals": included} if included else {}),
                  split_kinds=sorted(sc["kinds"]) if not sc["absent"] else [], partial_pv=partial, no_pv=no_pv,
                  base_older=b0 is not None and business_days_between(b0, on, is_business_day) > 1,
@@ -2135,6 +2144,8 @@ class OcpResult:
     derivatives_pv: list[dict[str, Any]] = field(default_factory=list)
     """``report_base_plus_day``: the derivatives' PV of this run per book, currency and kind with a value date after
     its date (``derivatives_pv``): the PV on B of a later run whose base is this date."""
+    items: OcpItemsByLine = field(default_factory=dict)
+    """Full contributions by published line index and part, in calculation order."""
 
 
 def compute_ocp(rows: Sequence[Mapping[str, Any]], books: Mapping[str, Mapping[str, Any]], on: date, *,
@@ -2162,6 +2173,7 @@ def compute_ocp(rows: Sequence[Mapping[str, Any]], books: Mapping[str, Mapping[s
     comps, outside = reconcile(lines, report_rows, report_units, books, policy)
     derivs: list[DerivLine] = []
     check: list[dict[str, Any]] = []
+    items: OcpItemsByLine = {}
     if policy.published is PublishedBasis.REPORT_BASE_PLUS_DAY:
         derivs = derivative_lines(rows, books, tb, on, policy)
         expired_futures: dict[tuple[str, str], list[tuple[date, float | None]]] = defaultdict(list)
@@ -2207,7 +2219,8 @@ def compute_ocp(rows: Sequence[Mapping[str, Any]], books: Mapping[str, Mapping[s
                                                            expired_futures=expired_futures,
                                                            unconfirmed_futures=unconfirmed_futures,
                                                            excluded_futures=excluded_futures,
-                                                           spot=spot_deals(rows, books, tb, on, policy))
+                                                           spot=spot_deals(rows, books, tb, on, policy),
+                                                           items_by_line=items)
         old = {u.get("set_id") for u in carried_units(report_units, {str(b): str(m.get("entity") or "—")
                                                                      for b, m in books.items()}, on, policy,
                                                        is_business_day)[1]}
@@ -2222,7 +2235,7 @@ def compute_ocp(rows: Sequence[Mapping[str, Any]], books: Mapping[str, Mapping[s
     return OcpResult(lines, per_pos, comps, outside, transfers(lines, books, tb, policy),
                      notes + cash_notes + pub_notes, pub, gap, check,
                      [{"book_id": b, "ccy": c, "kind": k, "amount": v}
-                      for (b, c, k), v in sorted(derivatives_pv(derivs, on).items())])
+                      for (b, c, k), v in sorted(derivatives_pv(derivs, on).items())], items=items)
 
 
 def cash_dates(rows: Iterable[Mapping[str, Any]]) -> dict[str, date]:
