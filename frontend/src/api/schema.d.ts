@@ -1471,6 +1471,11 @@ export interface components {
              */
             cs01?: number | null;
             /**
+             * Notionalrub
+             * @description The run row's signed notional in RUB, null when unknown
+             */
+            notionalRub?: number | null;
+            /**
              * Fxrate
              * @description RUB per unit of ccy the run used (its mv_rub / mv; 1 for RUB), held to the horizon: inCcy = the RUB amounts / fxRate
              */
@@ -1556,12 +1561,12 @@ export interface components {
             cs01?: number | null;
             /**
              * Funding
-             * @description Funding of the covered positions (those with a carry forecast)
+             * @description Known funding of positions with a carry forecast; null while funding is not computed for the run
              */
             funding: number | null;
             /**
              * Fundingnocarry
-             * @description Funding of the positions without a carry forecast; null when one of them has an unknown funding (nNoCarryNoFunding)
+             * @description Known funding of positions without a carry forecast; null while funding is not computed for the run
              */
             fundingNoCarry: number | null;
             /**
@@ -1571,19 +1576,24 @@ export interface components {
             fundingBookLevel: number | null;
             /**
              * Fundingtotal
-             * @description funding + fundingNoCarry + fundingBookLevel; null while the funding is not computed or fundingNoCarry is null
+             * @description funding + fundingNoCarry + fundingBookLevel. Null when funding is unavailable for the run or all positions are missing funding and there are no cash funding lines
              */
             fundingTotal?: number | null;
             /**
              * Net
-             * @description carry + fundingTotal; null (rule B1) while the funding is not computed, nothing is covered, or any position's funding is unknown (nCoveredNoFunding, nNoCarryNoFunding)
+             * @description carry + fundingTotal; null when either is null
              */
             net: number | null;
             /**
              * Netknown
-             * @description Sum of carry + funding of the positions that have both: the net of what is known when net is null
+             * @description Sum of carry + funding of the positions that have both
              */
             netKnown?: number | null;
+            /**
+             * Missingfundingnotionalrub
+             * @description Sum of absolute known RUB notionals of positions with missing funding in a computed run; null when none of those notionals is known
+             */
+            missingFundingNotionalRub?: number | null;
             /** Npositions */
             nPositions: number;
             /** Ncovered */
@@ -1596,16 +1606,22 @@ export interface components {
             nFundingMissing: number;
             /**
              * Ncoverednofunding
-             * @description Covered positions whose funding is unknown (net is then null)
+             * @description Covered positions whose funding is unknown
              * @default 0
              */
             nCoveredNoFunding?: number;
             /**
              * Nnocarrynofunding
-             * @description Positions without a carry forecast whose funding is unknown: then fundingNoCarry, fundingTotal and net are null (rule B1 applied strictly)
+             * @description Positions without a carry forecast whose funding is unknown in a computed run
              * @default 0
              */
             nNoCarryNoFunding?: number;
+            /**
+             * Nfundingmissingwithnotional
+             * @description Positions with missing funding and a known notional in a computed run
+             * @default 0
+             */
+            nFundingMissingWithNotional?: number;
         };
         /** CdsCopyIn */
         CdsCopyIn: {
