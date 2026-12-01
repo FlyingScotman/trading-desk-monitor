@@ -16,7 +16,7 @@ import hashlib
 import json
 import math
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -561,6 +561,11 @@ def dataset_rows(con: psycopg.Connection, dataset: str, on: date, *, known_at: d
     return DatasetInputs(dataset, on, rows, units)
 
 
+_VERSIONED_FIELDS = ("set_id, scope_key, scope, valid_date, source, report_date, report_ts, inbox_file_sha256,"
+                     " source_name, row_count, coalesce(completeness, 'full_snapshot')")
+_VERSIONED_ROWS = "SELECT set_id, data, src, x FROM dataset_row WHERE set_id = ANY(%s) ORDER BY set_id, row_no"
+
+
 def versioned_rows(con: psycopg.Connection, dataset: str, on: date, *, known_at: datetime | None = None,
                    where: dict | None = None) -> DatasetInputs:
     """The rows in force on ``on`` of a dataset of ``spi.VERSIONED_DATASETS`` (``trades``, private/1.6, 08 §10): a flow,
@@ -573,13 +578,35 @@ def versioned_rows(con: psycopg.Connection, dataset: str, on: date, *, known_at:
     absent version: the row of the newer set. A cancelled trade stays, with its status; a late booking (``trade_date``
     before the date) is a trade of the date like any other. ``where``: only the current rows with these field values
     (``{"book_id": "B1"}``), applied after the merge. ``units`` lists the sets read, with ``completeness``."""
-    key_field, version_field = VERSIONED_DATASETS[dataset]
     known_at = known_at or con.execute("SELECT now()").fetchone()[0]
     sets = con.execute(  # newest first within a unit; age: the set's place in the date's CURRENT_SET order
-        "SELECT set_id, scope_key, scope, valid_date, source, report_date, report_ts, inbox_file_sha256, source_name,"
-        f" row_count, coalesce(completeness, 'full_snapshot'), row_number() OVER (ORDER BY {CURRENT_SET}) AS age"
+        f"SELECT {_VERSIONED_FIELDS}, row_number() OVER (ORDER BY {CURRENT_SET}) AS age"
         f" FROM dataset_set WHERE dataset = %s AND valid_date = %s AND recorded_at <= %s"
         f" ORDER BY scope_key, {CURRENT_SET}", (dataset, on, known_at)).fetchall()
+    read = _versioned_sets(sets)
+    return _versioned_inputs(dataset, on, read, con.execute(_VERSIONED_ROWS, ([r[0] for r in read],)), where)
+
+
+def versioned_rows_for_runs(cur: psycopg.Cursor, dataset: str, run_ids: list[int]) -> dict[int, DatasetInputs]:
+    """The same flow merge, for each run's own date and input cutoff in two queries."""
+    sets: dict[int, list[tuple]] = defaultdict(list)
+    for rid, *record in cur.execute(
+        f"SELECT run_id, {_VERSIONED_FIELDS}, row_number() OVER (PARTITION BY run_id ORDER BY {CURRENT_SET})"
+        " FROM dataset_set JOIN run ON valid_date = business_date AND recorded_at <= positions_known_at"
+        f" WHERE run_id = ANY(%s) AND dataset = %s ORDER BY run_id, scope_key, {CURRENT_SET}", (run_ids, dataset),
+    ):
+        sets[rid].append(tuple(record))
+    read = {rid: _versioned_sets(records) for rid, records in sets.items()}
+    rows_by_set: dict[int, list[tuple]] = defaultdict(list)
+    ids = sorted({r[0] for records in read.values() for r in records})
+    for row in cur.execute(_VERSIONED_ROWS, (ids,)):
+        rows_by_set[row[0]].append(row)
+    return {rid: _versioned_inputs(dataset, records[0][2], records,
+                                   (row for r in sorted(records) for row in rows_by_set[r[0]]))
+            for rid, records in read.items()}
+
+
+def _versioned_sets(sets: Iterable[tuple]) -> list[tuple]:
     read: list[tuple] = []
     unit, unit_source, done = None, None, False
     for sid, sk, sc, vd, src, rd, ts, sha, name, cnt, cpl, age in sets:
@@ -589,24 +616,29 @@ def versioned_rows(con: psycopg.Connection, dataset: str, on: date, *, known_at:
             continue
         read.append((sid, sc, vd, src, rd, ts, sha, name, cnt, cpl, age))
         done = cpl != "increment"
+    return read
+
+
+def _versioned_inputs(dataset: str, on: date, read: list[tuple], rows: Iterable[tuple],
+                      where: dict | None = None) -> DatasetInputs:
+    key_field, version_field = VERSIONED_DATASETS[dataset]
     units = [{"scope": sc, "valid_date": vd, "set_id": sid, "source": src, "report_date": rd, "report_ts": ts,
               "inbox_file_sha256": sha, "file_name": name, "row_count": cnt, "completeness": cpl}
              for sid, sc, vd, src, rd, ts, sha, name, cnt, cpl, _ in read]
     by_set, age_of = {u["set_id"]: u for u in units}, {r[0]: r[-1] for r in read}
     current: dict[str, tuple[tuple, dict]] = {}
-    for sid, data, src, x in con.execute(
-            "SELECT set_id, data, src, x FROM dataset_row WHERE set_id = ANY(%s) ORDER BY set_id, row_no",
-            (list(by_set),)):
+    for sid, data, src, x in rows:
         v = data.get(version_field)
         rank = (-1 if v is None else int(v), -age_of[sid])
         k = str(data.get(key_field))
         if k not in current or rank > current[k][0]:
+            data = dict(data)
             alias_row(data, ccy_fields(dataset))  # TDM#601, as dataset_rows
             current[k] = (rank, {**data, "_src": src, **({"x": x} if x else {}), "_valid_date": by_set[sid]["valid_date"],
                                  "_set_id": sid})
-    rows = [r for _, r in current.values() if not where or all(r.get(f) == v for f, v in where.items())]
-    rows.sort(key=lambda r: (str(r.get("book_id")), str(r.get("trade_ts") or ""), str(r.get(key_field))))
-    return DatasetInputs(dataset, on, rows, units)
+    result = [r for _, r in current.values() if not where or all(r.get(f) == v for f, v in where.items())]
+    result.sort(key=lambda r: (str(r.get("book_id")), str(r.get("trade_ts") or ""), str(r.get(key_field))))
+    return DatasetInputs(dataset, on, result, units)
 
 
 # --- reference tables beyond books (08 §7, §10: entities, funding_rules) ---------------------------------

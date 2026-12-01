@@ -51,6 +51,7 @@ from . import (
     compat,
     concepts,
     concepts_run,
+    ocp_bridge,
     ocp_day,
     ocp_history,
     ocp_origin,
@@ -1482,6 +1483,31 @@ def create_app(store_url: str, static_dir: Path | None = None, app_dir: Path | N
             raise ApiError(404, "not_found", f"no saved run of {on.isoformat()} to show its OCP",
                            {"reason": "no_run_on_date", "date": on.isoformat()})
         return JSONResponse(jsonable_encoder(out), headers=NO_STORE)
+
+    def read_ocp_bridge(con: Con, run_id: int | None, start: date | None, end: date | None,
+                        selected: tuple[str, str] | None = None):
+        run = resolve_run(con, run_id=run_id) if run_id != 0 else None
+        if run is None:
+            raise run_missing(run_id, "No complete run for the selected history")
+        try:
+            ocp_bridge.period(run, start, end)
+        except ValueError as e:
+            raise ApiError(422, "invalid_parameter", str(e)) from None
+        out = ocp_bridge.bridge(con, run, start, end, selected=selected)
+        if out is None:
+            raise ApiError(404, "not_found", "No OCP bridge for the selected period or line",
+                           {"reason": "no_ocp_bridge"})
+        return JSONResponse(jsonable_encoder(out), headers=NO_STORE)
+
+    @app.get("/api/v1/history/ocp/bridge", include_in_schema=False)
+    def ocp_bridge_route(con: Con, from_: Annotated[date | None, Query(alias="from")] = None,
+                         to: date | None = None, run_id: int | None = None):
+        return read_ocp_bridge(con, run_id, from_, to)
+
+    @app.get("/api/v1/history/ocp/bridge/items", include_in_schema=False)
+    def ocp_bridge_items_route(con: Con, from_: Annotated[date, Query(alias="from")], to: date,
+                               line: str, factor: str, run_id: int | None = None):
+        return read_ocp_bridge(con, run_id, from_, to, (line, factor))
 
     @app.get("/api/v1/history/positions", include_in_schema=False)
     def positions_history(con: Con, request: Request, run_id: int | None = None, as_of: date | None = None,
