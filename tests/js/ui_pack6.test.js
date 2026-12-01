@@ -104,7 +104,7 @@ t('#323: C06 — график вклада позиций подписан по 
 
 t('#317: C03 — у «Δ цены» в CSV единица; C14/C16 — раскрытые строки переживают смену формата', () => {
   const c03 = P('c03-blotter.html');
-  assert.ok(c03.includes("chg: { label: 'Δ цены', num: true, val: r => r.price == null ? null : r.price - r.prevPrice, csvHead: 'Δ цены, % ном.',"));
+  assert.ok(c03.includes("chg: { ...K.posCols.priceChg, key: 'chg' }"));
   assert.ok(P('c14-day-status.html').includes("K.keepOpen(view, 'data-f', render)"));
   // C16 (TDM#446): раскрываемых строк нет — перерисовка из последнего ответа
   assert.ok(P('c16-ocp.html').includes("K.on('numfmt', render);") && !P('c16-ocp.html').includes('aria-expanded'));
@@ -118,6 +118,46 @@ t('#317: C03 — у «Δ цены» в CSV единица; C14/C16 — раск�
   };
   K.keepOpen(root, 'data-f', () => { cur = rows(['0', '1'], []); });  // строки «2» после перерисовки нет
   assert.deepStrictEqual(cur.map(r => [r.id, r.exp, r.clicks]), [['0', true, 1], ['1', false, 0]]);
+});
+
+t('Цена D−1 → D: формат, источник, отсутствие оценки и новая позиция', () => {
+  const { K, M } = load();
+  const p = { price: 99.15, prevPrice: 98.4, priceOrigin: 'model', prevPriceOrigin: 'stale', prevPriceDate: '2026-10-15' };
+  assert.strictEqual(K.pricePair(p).text, '98.400 (от 15.10) → 99.150 (+0.75 п.п.)');
+  assert.strictEqual(K.pricePair({ ...p, prevPriceOrigin: 'close', priceOrigin: 'stale', priceDate: '2026-10-19' }).text,
+    '98.400 → 99.150 (от 19.10) (+0.75 п.п.)');
+  assert.strictEqual(K.pricePair({ ...p, priceOrigin: 'stale', priceDate: '2026-10-19' }).text,
+    '98.400 (от 15.10) → 99.150 (от 19.10) (+0.75 п.п.)');
+  assert.strictEqual(K.pricePair(p).tip, 'устаревшая цена от 15.10.26 → модель 21.10.26');
+  assert.match(K.pricePair({ ...p, prevPriceDate: null }).tip, /^устаревшая цена \(дата котировки неизвестна\)/);
+  assert.strictEqual(K.pricePair({ ...p, prevPriceDate: null }).text, '98.400 (устаревшая цена) → 99.150 (+0.75 п.п.)');
+  assert.match(K.posCols.price.fmt(p.price, p), /title="модель".*99\.150.*модель/);
+  assert.match(K.posCols.pricePrev.fmt(p.prevPrice, p), /title="последняя цена от 15\.10".*98\.400.*от 15\.10/);
+  assert.match(K.priceCell(98.4, 'waprice'), /title="средневзвешенная">98\.400</);
+  assert.match(K.pricePair({ ...p, price: 97.65 }).text, /\(−0\.75 п\.п\.\)$/);
+  assert.strictEqual(K.pricePair({ ...p, price: p.prevPrice }).text, '98.400 (от 15.10) → 98.400 (0.00 п.п.)');
+  assert.strictEqual(K.posCols.priceChg.csvHead, 'Δ цены, п.п.');
+  assert.strictEqual(K.posCols.pricePrev.csvHead, 'Цена D−1, % ном.');
+  assert.strictEqual(K.posCols.priceChg.csvFmt(K.priceChg(p)), '0.75');
+  assert.strictEqual(K.posCols.pricePrev.csvFmt(p.prevPrice), '98.400');
+  const added = { price: p.price, prevPrice: null, newToPrev: true, tradeToday: { buy: { avg: 99.8 } } };
+  assert.strictEqual(K.pricePair(added).text, 'новая · покупка 99.800');
+  assert.strictEqual(K.posCols.priceChg.val(added), null);
+  assert.strictEqual(K.posCols.priceChg.csvFmt(null), '');
+  assert.strictEqual(K.pricePair({ ...added, newToPrev: false }).text, '—');
+  assert.strictEqual(K.pricePairHtml({ price: null }), '<span class="mut3">—</span>');
+  M.prevRun = null;
+  assert.match(K.pricePairHtml(added), /title="Нет прогона за D−1 \(20\.10\.26\)">—/);
+});
+
+t('real.js передаёт цены и источники обоих прогонов', () => {
+  const ctx = context(), D = loadRun(ctx), bond = D.positions.find(p => p.instrType === 'BOND');
+  Object.assign(bond, { price: 99.15, priceOrigin: 'stale', priceDate: '2026-11-25' });
+  ctx.DESK_EXTRAS = { positions: { [bond.id]: { prevPrice: 98.4, prevPriceOrigin: 'model' } } };
+  vm.runInContext(P('lib/real.js'), ctx);
+  const p = ctx.MOCK.pos[bond.id];
+  assert.deepStrictEqual([p.price, p.priceOrigin, p.priceDate], [99.15, 'stale', '2026-11-25']);
+  assert.deepStrictEqual([p.prevPrice, p.prevPriceOrigin, p.prevPriceDate], [98.4, 'model', null]);
 });
 
 t('#324: server-keys.json — вложенные уровни extra, curve и шаблоны id; фикстура в них укладывается', () => {

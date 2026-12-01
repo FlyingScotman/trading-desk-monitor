@@ -45,6 +45,8 @@ POSITION = {"id", "book", "assetClass", "segment", "instrType", "name", "isin", 
             "notValued",
             # a bond's
             "instrumentId", "accrued", "couponFreq", "yieldDate", "spreadCurve", "zKbdBp", "zRuoniaBp"}
+PRICE_KEYS = {"priceOrigin", "priceDate"}
+"""Optional provenance fields of the concepts run."""
 PNL = {"available", "reasonText", "carry", "rolldown", "rates", "convexity", "spread", "yieldMove", "fx", "fxPartial", "funding", "newTrades",
        "other", "reported", "explained", "method", "methodText", "assumption"}
 PNL_SPLIT = {"carryCoupon", "carryPull"}
@@ -83,7 +85,7 @@ def read(desk: dict) -> dict:
 
 
 def assert_parity(c: TestClient, rid: int) -> dict:
-    """``/api/v1/concepts/run`` of the run equals compat on what the pages read, has nothing else, and
+    """``/api/v1/concepts/run`` equals compat on shared fields and
     ``/concepts-run.js`` is the same document."""
     want = read(c.get(f"/api/v1/compat/desk?run_id={rid}").json())
     r = c.get(f"/api/v1/concepts/run?run_id={rid}")
@@ -98,7 +100,7 @@ def assert_parity(c: TestClient, rid: int) -> dict:
         assert got["OCP"]["basis"] == ocp["published"]["basis"] and got["OCP"]["gaps"] == ocp["gaps"]
         assert [(x["book"], x["ccy"], x["amount"], x["source"]) for x in got["OCP"]["byBook"]] == [
             (x["book_id"], x["ccy"], x["amount"], x["source"]) for x in ocp["published"]["by_book"]]
-    assert all(set(p) <= POSITION and set(p["pnl"]) == PNL | PNL_SPLIT for p in got["positions"])
+    assert all(set(p) <= POSITION | PRICE_KEYS and set(p["pnl"]) == PNL | PNL_SPLIT for p in got["positions"])
     projected = read(got)
     for k in TOP:
         assert (zeroed(got[k]) if k in MOVES else projected[k]) == want[k], k

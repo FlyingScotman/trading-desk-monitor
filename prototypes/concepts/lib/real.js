@@ -530,6 +530,8 @@
     p.tenor = p.event.date ? Math.max(0.01, yearsTo(p.event.date)) : (p.yearsToMat != null ? p.yearsToMat : 0);
     // цены, доходности, спреды
     p.price = num(d.price); p.prevPrice = num(xp.prevPrice);
+    p.priceOrigin = d.priceOrigin || null; p.priceDate = d.priceDate || null;
+    p.prevPriceOrigin = xp.prevPriceOrigin || null; p.prevPriceDate = xp.prevPriceDate || null;
     p.bid = num(q.bid); p.ask = num(q.ask); p.volumeDay = num(q.value);
     const flt = p.cpn && p.cpn.type === 'float';
     p.ytm = flt ? null : num(d.ytm); p.ytmProxy = num(d.ytm);

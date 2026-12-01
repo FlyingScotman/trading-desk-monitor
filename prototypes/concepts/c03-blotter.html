@@ -141,8 +141,9 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
     // изменение номинала к прогону предыдущей даты (TDM#775): сделки, амортизация, индексация; новая позиция — весь номинал
     posDelta: Object.assign(K.prevDeltaCol(), { csvHead: 'Изм. к вчера, mm в вал.' }),
     mv: { label: 'MV, mm ₽', neutral: true, num: true, nf: K.NF.mv, val: r => r.mv, fmt: K.nfFn('mv'), sum: r => r.mv, unit: 'mm ₽', sfmt: K.nfFn('mv') },
-    price: { label: 'Цена', num: true, nf: K.NF.price, val: r => r.price, fmt: K.nfFn('price') },
-    chg: { label: 'Δ цены', num: true, val: r => r.price == null ? null : r.price - r.prevPrice, csvHead: 'Δ цены, % ном.', fmt: v => v == null ? '<span class="mut3">—</span>' : '<span class="' + f.cls(v) + '">' + f.s(v, 2) + '</span>' },
+    price: K.posCols.price,
+    pricePrev: K.posCols.pricePrev,
+    chg: { ...K.posCols.priceChg, key: 'chg' },  // прежний ключ хранит настройки столбца C03
     bidask: { label: 'Bid / Ask', num: true, val: r => r.bid, fmt: (v, r) => v == null ? '<span class="mut3">—</span>' : '<span class="mut">' + f.px(r.bid) + ' / ' + f.px(r.ask) + '</span>' },
     // в CSV — изменение цены за 30 дней числом (то же значение, что у сортировки, #277)
     spark: { label: 'Цена 30д', noMeas: true, val: r => r.price == null ? null : K.sparkChange(H(r.id).price, 30), title: 'сортировка — по изменению за 30 дней (окно спарклайна)',
@@ -175,10 +176,10 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
   const PRESETS = [
     ['base', 'Базовый', ['name', 'nameShort', 'ccy', 'issuer', 'kind', 'book', 'coupon', 'offer', 'offerKind', 'maturity', 'event', 'notional', 'tradeDay', 'posDelta', 'price', 'ytm', 'spread', 'zkbd', 'zdisc', 'dv01', 'cs01', 'spark', 'isin']],
     ['risk', 'Риск', ['name', 'ccy', 'issuer', 'kind', 'book', 'event', 'tenor', 'notional', 'tradeDay', 'posDelta', 'mv', 'dur', 'dv01', 'cs01', 'basis01', 'ofzSpr01', 'carry', 'funding']],
-    ['px', 'Цены и спреды', ['name', 'ccy', 'issuer', 'kind', 'coupon', 'event', 'price', 'chg', 'bidask', 'spark', 'ytm', 'spread', 'zkbd', 'zdisc', 'gspread', 'dur']],
-    ['pnl', 'Кэрри и PnL', ['name', 'ccy', 'issuer', 'book', 'tradeDay', 'coupon', 'curCpn', 'fund', 'carry', 'funding', 'pc', 'pfu', 'pr', 'ps', 'py', 'pf', 'pt', 'po', 'pnl', 'pnlMtd', 'pnlYtd']],
+    ['px', 'Цены и спреды', ['name', 'ccy', 'issuer', 'kind', 'coupon', 'event', 'pricePrev', 'price', 'chg', 'bidask', 'spark', 'ytm', 'spread', 'zkbd', 'zdisc', 'gspread', 'dur']],
+    ['pnl', 'Кэрри и PnL', ['name', 'ccy', 'issuer', 'book', 'tradeDay', 'chg', 'coupon', 'curCpn', 'fund', 'carry', 'funding', 'pc', 'pfu', 'pr', 'ps', 'py', 'pf', 'pt', 'po', 'pnl', 'pnlMtd', 'pnlYtd']],
     ['stat', 'Статика', ['name', 'short', 'nameShort', 'isin', 'issuer', 'issuerFull', 'ccy', 'kind', 'rating', 'sector', 'coupon', 'offer', 'offerKind', 'maturity', 'tenor', 'book', 'entity', 'desk']],
-    ['all', 'Всё', ['name', 'short', 'nameShort', 'isin', 'ccy', 'issuer', 'kind', 'book', 'rating', 'coupon', 'curCpn', 'offer', 'offerKind', 'maturity', 'event', 'tenor', 'notional', 'tradeDay', 'posDelta', 'mv', 'price', 'chg', 'spark', 'ytm', 'spread', 'zkbd', 'zdisc', 'gspread', 'dur', 'dv01', 'cs01', 'basis01', 'ofzSpr01', 'carry', 'funding', 'pnl', 'pnlMtd', 'pnlYtd']],
+    ['all', 'Всё', ['name', 'short', 'nameShort', 'isin', 'ccy', 'issuer', 'kind', 'book', 'rating', 'coupon', 'curCpn', 'offer', 'offerKind', 'maturity', 'event', 'tenor', 'notional', 'tradeDay', 'posDelta', 'mv', 'pricePrev', 'price', 'chg', 'spark', 'ytm', 'spread', 'zkbd', 'zdisc', 'gspread', 'dur', 'dv01', 'cs01', 'basis01', 'ofzSpr01', 'carry', 'funding', 'pnl', 'pnlMtd', 'pnlYtd']],
   ];
   // валюта и эмитент — в каждом наборе колонок, и при группировке тоже (R37)
   // Набор — состав колонок по умолчанию; поверх него пользователь скрывает и возвращает отдельные колонки («Показать и скрыть»,
@@ -421,7 +422,8 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
     K.provenanceSection($('.cd-prov'), p.id);  // «Откуда данные» (TDM#617): свёрнут, грузится при раскрытии
     const F = (isBond ? [
       ['Номинал', f.mn(p.notional, 0) + ' <small>mm ' + p.ccy + '</small>'], ['MV', f.mn(p.mv, 1) + ' <small>mm ₽</small>'],
-      ['Цена', f.px(p.price) + ' <small class="' + f.cls(p.price - p.prevPrice) + '">' + f.s(p.price - p.prevPrice, 2) + '</small>'], ['Bid / Ask', '<small>' + f.px(p.bid) + ' / ' + f.px(p.ask) + '</small>'],
+      ['Цена, % ном.', K.priceCell(p.price, p.priceOrigin, p.priceDate)], ['Bid / Ask', '<small>' + K.nfNum('price', p.bid) + ' / ' + K.nfNum('price', p.ask) + '</small>'],
+      ['Цена D−1 → D', K.pricePairHtml(p), true],
       ['Доходность', isFloat ? '<span class="mut3">—</span> <small>флоатер: смотрим DM</small>' : f.pct(p.ytm) + ' <small>к ' + (p.event.kind === 'put' || p.event.kind === 'call' ? 'оферте' : 'погаш.') + '</small>'], ...K.spreadFields(p),
       ['Купон', '<span class="mono">' + esc(p.couponFmt) + '</span>'], ['Текущий купон', f.pct(p.curCpn) + (isFloat ? ' <small>прогноз</small>' : '')],
       ['Мод. дюрация', p.mdur == null ? '—' : f.n(p.mdur, 2)], ['DV01', f.dv(p.dv01) + ' <small>тыс ₽/бп</small>', false, K.tips.dv01],
