@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from ..inbox.schema import alias_position, alias_row, ccy_fields
@@ -803,7 +804,19 @@ def slice_label(business_date: date | str, cut_type: str | None, cut_ts: datetim
     return label + (f" · {run_type}" if run_type in ("TEST", "REPLAY") else "")
 
 
-RUN_ROW_TABLES = ("run_position", "run_reference", "run_log", "run_core_result", "model_spread", "run_summary")
+def read_ocp_items(con: psycopg.Connection, run_ids: Iterable[int]) -> list[dict[str, Any]]:
+    """Full OCP contributions ordered by run, published line, part and original sequence within the part.
+
+    The ``ref`` of a derivative's ``report_nominal`` item may be NULL.
+    """
+    with con.cursor(row_factory=dict_row) as cur:
+        return cur.execute(
+            "SELECT run_id, line_no, part, seq, ref, book_id, amount, item FROM run_ocp_item"
+            " WHERE run_id = ANY(%s::bigint[]) ORDER BY run_id, line_no, part, seq", (list(run_ids),)).fetchall()
+
+
+RUN_ROW_TABLES = ("run_position", "run_reference", "run_ocp_item", "run_log", "run_core_result", "model_spread",
+                  "run_summary")
 
 
 INTRADAY_GRACE = timedelta(minutes=60)
@@ -991,7 +1004,7 @@ def compact_runs(con: psycopg.Connection) -> dict[str, int]:
     year of runs), and needs free disk for the largest table's copy: run by the owner's choice, never by the
     autopilot. Needs a connection in autocommit. Returns the bytes each table freed (with its indexes and TOAST)."""
     freed = {}
-    for table in ("run_position", "run_core_result", "run_reference", "run_log", "model_spread", "run_summary", "run"):
+    for table in (*RUN_ROW_TABLES, "run"):
         before = con.execute("SELECT pg_total_relation_size(%s::regclass)", (table,)).fetchone()[0]
         con.execute("VACUUM FULL " + table)
         freed[table] = before - con.execute("SELECT pg_total_relation_size(%s::regclass)", (table,)).fetchone()[0]

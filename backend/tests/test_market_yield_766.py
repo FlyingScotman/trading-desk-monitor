@@ -131,7 +131,7 @@ def test_market_core_after_upgrade(pg_server, tmp_path, monkeypatch):
                         " VALUES (%s, 'P1', 0, 'B', %s, 1, 'market_value', %s)",
                         (rid, LEGACY, Jsonb({"instr_type": "BOND", "instrument_id": LEGACY, "ytm": 53.94})))
             con.execute("UPDATE run SET status = 'complete' WHERE run_id = %s", (rid,))
-    assert store.migrate(url) == ["0030_md_bond_analytics_quality"]
+    assert store.migrate(url)[0] == "0030_md_bond_analytics_quality"
     assert store.migrate(url) == []
     with store.connect(url) as con:
         # Snapshot flags must also suppress an overlapping row from the hub history.

@@ -102,6 +102,7 @@ class RunOcp:
     block: dict[str, Any]
     per_position: dict[str, dict[str, Any]] = field(default_factory=dict)
     log: list[tuple[str, str]] = field(default_factory=list)
+    items: O.OcpItemsByLine = field(default_factory=dict)
 
     def lineage(self) -> dict[str, Any]:
         b = self.block
@@ -406,7 +407,7 @@ def _compute(con: psycopg.Connection, on: date, market: MarketView | None, conte
             log.append(("WARN", (f"ОВП: перенос {t['book_id']} -> {t['ocp_to']} {t['ccy']}: до переноса "
                                 f"{t['before']:,.0f}, перенесено {t['transferred']:,.0f}, осталось {t['after']:,.0f}")))
     log += [("INFO", f"ОВП: {n}") for n in notes[:LOG_BREAKS]]
-    return RunOcp(status, block, funding_run._jsonable(res.per_position), log)
+    return RunOcp(status, block, funding_run._jsonable(res.per_position), log, items=res.items)
 
 
 def business_day(calendar: Any) -> Callable[[date], bool] | None:

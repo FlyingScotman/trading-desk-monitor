@@ -424,9 +424,9 @@ CCY_KEYS = ("carry", "coupon", "pull", "rolldown", "spreadRoll", "funding", "net
 
 def _group() -> dict[str, Any]:
     return {**dict.fromkeys((*SUMS, "dv01", "cs01", "funding", "fundingNoCarry", "fundingBookLevel", "fundingTotal",
-                             "net", "netKnown")),
+                             "net", "netKnown", "missingFundingNotionalRub")),
             "nPositions": 0, "nCovered": 0, "nNotCovered": 0, "nFunded": 0, "nFundingMissing": 0,
-            "nCoveredNoFunding": 0, "nNoCarryNoFunding": 0}
+            "nCoveredNoFunding": 0, "nNoCarryNoFunding": 0, "nFundingMissingWithNotional": 0}
 
 
 def _add(g: dict[str, Any], k: str, v: float | None) -> None:
@@ -435,20 +435,16 @@ def _add(g: dict[str, Any], k: str, v: float | None) -> None:
 
 
 def _close(g: dict[str, Any], funding_ok: bool) -> dict[str, Any]:
-    """The group's funding total and net (``assemble``): ``fundingTotal = funding + fundingNoCarry +
-    fundingBookLevel`` and ``net = carry + fundingTotal``, null (rule B1) while the funding is not computed, nothing is
-    covered, a covered position's funding is unknown (``nCoveredNoFunding``) or a position without a carry forecast
-    has an unknown funding (``nNoCarryNoFunding``: then ``fundingNoCarry`` and ``fundingTotal`` are null too, the
-    owner's rule B1 applied strictly); ``netKnown`` still sums the positions with both."""
+    """Keep the total unknown when every position is missing funding and there are no cash lines."""
     if funding_ok:
-        g["fundingBookLevel"] = g["fundingBookLevel"] or 0.0
-        if g["nNoCarryNoFunding"]:
-            g["fundingNoCarry"] = None
-        else:
-            g["fundingTotal"] = math.fsum(v or 0.0 for v in (g["funding"], g["fundingNoCarry"], g["fundingBookLevel"]))
-    if funding_ok and g["carry"] is not None and g["funding"] is not None and not g["nCoveredNoFunding"] \
-            and not g["nNoCarryNoFunding"]:
-        g["net"] = g["carry"] + g["fundingTotal"]
+        parts = ("funding", "fundingNoCarry", "fundingBookLevel")
+        has_funding = any(g[key] is not None for key in parts)
+        for key in parts:
+            g[key] = g[key] or 0.0
+        if has_funding or not g["nFundingMissing"]:
+            g["fundingTotal"] = math.fsum(g[key] for key in parts)
+            if g["carry"] is not None:
+                g["net"] = g["carry"] + g["fundingTotal"]
     return g
 
 
@@ -471,8 +467,8 @@ def assemble(run: Mapping[str, Any], hdate: date, ks: str, used: Sequence[tuple[
     ``net = carry + funding + fundingNoCarry + fundingBookLevel`` (``fundingTotal`` the last three, a null part 0):
     ``funding`` of its covered positions, ``fundingNoCarry`` of its positions without a carry forecast,
     ``fundingBookLevel`` of the lines without a position (cash balances; a book, an entity, a currency and the total
-    have them). ``net`` is null (rule B1) while the funding is not computed or a covered position's funding is unknown
-    (``nCoveredNoFunding``); ``netKnown`` sums ``carry + funding`` of the positions that have both. ``dv01`` and
+    have them). The parts sum known amounts. ``net`` is null when the funding total or carry forecast is unknown.
+    ``netKnown`` sums ``carry + funding`` of the positions that have both. ``dv01`` and
     ``cs01`` sum every position of the group that has them, as the monitor's totals. ``used``: (meeting, step bp,
     within the horizon)."""
     ok = funding.status == COMPUTED
@@ -487,6 +483,8 @@ def assemble(run: Mapping[str, Any], hdate: date, ks: str, used: Sequence[tuple[
         ent, ccy, kind = entity_of.get(c.book_id), fact.get("ccy"), kind_of(c.fact) if c.fact else None
         dv01 = fact.get("dv01")
         cs01 = fact.get("cs01") or fact.get("ofz_spr01") if c.fact else None
+        nominal = fact.get("notional_rub")
+        notional_rub = float(nominal) if isinstance(nominal, (int, float)) and math.isfinite(nominal) else None
         rate = _fx_rate(fact) if c.fact else None
         rub = {"carry": c.carry, "coupon": c.coupon, "pull": c.pull, "rolldown": c.rolldown,
                "spreadRoll": c.spread_roll, "funding": amount, "net": net}
@@ -497,7 +495,7 @@ def assemble(run: Mapping[str, Any], hdate: date, ks: str, used: Sequence[tuple[
         positions.append({"positionId": c.position_id, "bookId": c.book_id, "entity": ent, "secid": c.secid,
                           "ccy": ccy, "kind": kind, "quality": c.quality, "carry": c.carry, "coupon": c.coupon,
                           "pull": c.pull, "rolldown": c.rolldown, "funding": amount, "net": net,
-                          "dv01": dv01, "cs01": cs01, "fxRate": rate, "inCcy": in_ccy,
+                          "dv01": dv01, "cs01": cs01, "notionalRub": notional_rub, "fxRate": rate, "inCcy": in_ccy,
                           "fundingState": f.get("state") or NOT_CONFIGURED, "fundingSource": f.get("source") or "none",
                           "fundingRate": f.get("rateExpr"), "fundingRuleId": f.get("ruleId"),
                           "fundingNote": f.get("note") or f.get("reason"),
@@ -520,6 +518,9 @@ def assemble(run: Mapping[str, Any], hdate: date, ks: str, used: Sequence[tuple[
                 g["nFundingMissing"] += 1
                 g["nCoveredNoFunding"] += c.carry is not None
                 g["nNoCarryNoFunding"] += c.carry is None and ok
+                if ok and notional_rub is not None:
+                    _add(g, "missingFundingNotionalRub", abs(notional_rub))
+                    g["nFundingMissingWithNotional"] += 1
     if ok:
         for x in funding.book_level:
             for g in (total, groups["book"][x["book"]], groups["entity"][x["entity"] or "—"],

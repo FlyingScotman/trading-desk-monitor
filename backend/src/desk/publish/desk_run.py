@@ -50,6 +50,7 @@ from .. import logic_version, store
 from ..marketdata.adapter import MarketView
 from ..orchestrator import EodContext, Outcome
 from ..pnl.flash import _json_safe
+from ..rules.ocp import OcpItemsByLine
 from ..store import PNL_COMPONENTS, PositionInputs
 from ..valuation.fallback import SPREAD_EPS_BP, CarriedSpread, used_model_spreads
 from . import derivatives_parallel, funding_run, fx_liability, ocp_run
@@ -213,7 +214,7 @@ def publish(con: psycopg.Connection, ctx: EodContext, positions: list[tuple[str,
         # the date run again would stand beside as a second run of it, for an hour until it is reaped as failed.
         with con.transaction(), con.cursor() as cur:
             run_id = cur.execute(insert, args).fetchone()[0]
-            _write(cur, run_id, positions, inputs, content, bodies, results, spreads, funding.pnl_funding)
+            _write(cur, run_id, positions, inputs, content, bodies, results, spreads, funding.pnl_funding, ocp.items)
     except Exception as e:
         if run_id is None:  # the row itself was not written: nothing to mark
             raise
@@ -237,7 +238,7 @@ def _unlinked_swaps(keys: list[str] | None) -> dict[str, Any] | None:
 
 def _write(cur: psycopg.Cursor, run_id: int, positions: list[tuple[str, str, Outcome]], inputs: PositionInputs,
            content: RunContent, bodies: dict[str, str], results: dict[str, Any], spreads: list[CarriedSpread],
-           pnl_funding: dict[str, float]) -> None:
+           pnl_funding: dict[str, float], ocp_items: OcpItemsByLine) -> None:
     qty = {pid: q for pid, _, _, q in inputs.rows}
     facts = {r["position_id"]: _finite(r) for r in content.rows}
     coverage: dict[str, Counter[str]] = defaultdict(Counter)
@@ -281,6 +282,16 @@ def _write(cur: psycopg.Cursor, run_id: int, positions: list[tuple[str, str, Out
                     rows)
     cur.executemany("INSERT INTO run_reference (run_id, kind, data) VALUES (%s, %s, %s)",
                     [(run_id, k, _jsonb(v)) for k, v in content.reference.items()])  # REFERENCE_KINDS + funding
+    ocp_rows = []
+    for line_no, parts in ocp_items.items():
+        for part, items in parts.items():
+            for seq, item in enumerate(items):
+                ref = item.get("position_id") or item.get("trade_id") or item.get("set_id") or item.get("key")
+                ocp_rows.append((run_id, line_no, part, seq, str(ref) if ref is not None else None,
+                                 item.get("book_id"), float(item["amount"]), _jsonb(item)))
+    if ocp_rows:
+        cur.executemany("INSERT INTO run_ocp_item (run_id, line_no, part, seq, ref, book_id, amount, item)"
+                        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)", ocp_rows)
     cur.executemany("INSERT INTO run_log (run_id, seq, level, message) VALUES (%s, %s, %s, %s)",
                     [(run_id, i, level, m) for i, (level, m) in enumerate(content.log, 1)])
     cur.executemany("INSERT INTO run_core_result (run_id, result_sha256, label, body) VALUES (%s, %s, %s, %s)",
