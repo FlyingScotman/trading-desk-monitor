@@ -73,6 +73,8 @@
   "pnl",
   "portfolio",
   "price",
+  "priceDate",
+  "priceOrigin",
   "rating",
   "ratingInfo",
   "risk",

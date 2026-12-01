@@ -155,7 +155,7 @@ test('K.nfNum: формат по умолчанию совпадает с пре
   const f = K.f, v = 1234567.891, n = -9876.543;
   // [id, значение, прежний текст]: что показывала колонка до TDM#789
   const was = {
-    notional: x => f.mn(x, 2), mv: x => f.mn(x, 0), tradeDay: x => f.mns(x, 2), posDelta: x => f.mns(x, 2), price: f.px, ytm: x => f.pct(x),
+    notional: x => f.mn(x, 2), mv: x => f.mn(x, 0), tradeDay: x => f.mns(x, 2), posDelta: x => f.mns(x, 2), price: f.px, priceChg: x => f.s(x, 2), ytm: x => f.pct(x),
     spread: f.bp, zkbd: f.bp, zdisc: f.bp, gspread: f.bp, dur: x => f.n(x, 2),
     dv01: f.dv, cs01: f.dv, basis01: f.dv, ofzSpr01: f.dv, carry: f.k, funding: f.k, pnl: f.k, pnlMtd: x => f.mn(x, 1),
     // колонки своих экранов (TDM#789, C09, C10, C17): прежний вид — как строили их страницы
@@ -171,13 +171,13 @@ test('K.nfNum: формат по умолчанию совпадает с пре
   for (const [id, fn] of Object.entries(was)) {
     for (const x of [v, n, 0.4, 0, 12.5, null, NaN]) assert.strictEqual(K.nfNum(id, x), fn(x), id + ' ' + x);
   }
-  // каждая колонка K.posCols с nf — в K.NF под своим ключом
-  for (const [id, c] of Object.entries(K.posCols)) if (c.nf) assert.strictEqual(c.nf, K.NF[id], id);
+  // Цена обоих дней использует одну настройку знаков.
+  for (const [id, c] of Object.entries(K.posCols)) if (c.nf) assert.strictEqual(c.nf, K.NF[id === 'pricePrev' ? 'price' : id], id);
   assert.strictEqual(K.NF.mv.id, 'mv');
   // единицы по умолчанию — те, что были в заголовках
   const unit = { notional: 'mm в вал.', mv: 'mm ₽', tradeDay: 'mm в вал.', posDelta: 'mm в вал.', dv01: 'тыс ₽/бп', cs01: 'тыс ₽/бп', basis01: 'тыс ₽/бп', ofzSpr01: 'тыс ₽/бп', carry: 'тыс ₽', funding: 'тыс ₽', pnl: 'тыс ₽', pnlMtd: 'mm ₽', fwdCarry: 'mm ₽', fwdFunding: 'mm ₽', fwdNet: 'mm ₽' };
   for (const [id, u] of Object.entries(unit)) assert.strictEqual(K.nfEff(id).unit, u, id);
-  for (const id of ['price', 'ytm', 'spread', 'zkbd', 'zdisc', 'gspread', 'dur', 'carryDv', 'mktSpread', 'rvDiff', 'unexplShare']) assert.strictEqual(K.nfEff(id).units, false, id + ': только знаки');
+  for (const id of ['price', 'priceChg', 'ytm', 'spread', 'zkbd', 'zdisc', 'gspread', 'dur', 'carryDv', 'mktSpread', 'rvDiff', 'unexplShare']) assert.strictEqual(K.nfEff(id).units, false, id + ': только знаки');
 });
 
 test('K.nfNum: колонки экранов C09, C10, C17 — свой ключ формата; «+» вопреки описанию колонки (PnL в C10); доля — проценты', async () => {
@@ -228,6 +228,9 @@ test('K.nfNum: знаки и единицы пользователя; null — �
   await K.colFmt.set('price', { scale: 'bn', decimals: 1 });
   assert.strictEqual(K.nfNum('price', 98.399), '98.4', 'знаки — да');
   assert.strictEqual(K.nfEff('price').units, false);
+  assert.strictEqual(K.posCols.pricePrev.csvFmt(98.399), '98.4');
+  await K.colFmt.set('priceChg', { decimals: 1 });
+  assert.strictEqual(K.priceChgText(0.75), '+0.8 п.п.');
   // со знаком «+»: сделки дня и изменение к вчера; CSV — без плюса
   assert.strictEqual(K.nfNum('tradeDay', 2500000), '+2.50'); assert.strictEqual(K.nfNum('tradeDay', 2500000, true), '2.50');
   assert.strictEqual(K.nfNum('tradeDay', -2500000), '(2.50)', 'бухгалтерский формат по умолчанию');

@@ -8,7 +8,8 @@ market value by instrument type and currency, PnL by factor: each run's own sums
 of the run its PnL month and year to date and the month's factors (``pnlMtd``, ``pnlYtd``, ``pnlMtdParts``: the PnL
 report's sums over the period's runs, ``api.pnl_mtd``; ``pnlClosed``: the positions of the period that the run no
 longer has, which no position row carries; ``pnlPeriods`` says from which date and whether a business day of the period
-has no run: then the sum is partial), the previous run's price and spread and the day's trades (``pnl.extra.trades``,
+has no run: then the sum is partial), the previous run's price with its origin and stale quote date, the spread move
+and the day's trades (``pnl.extra.trades``,
 TDM#557; a run before it: the change of the holding), the previous close's face (TDM#775, the column «Изм. к вчера»:
 ``prevNotional``, or ``newToPrev`` when the previous run does not have the position, ``prevNoFact`` when it has it
 not valued; ``prevRun``: that run and, in ``closed``, the positions it had that the run does not; none of them when the
@@ -63,6 +64,7 @@ from ..marketdata.history import (
     latest_market_day,
 )
 from ..marketdata.market_analytics import recalculate
+from ..pnl.new_trades import price_provenance
 from ..publish import summary
 from ..publish.summary import CURVE_MAP, GOV_CLASSES, PNL, is_minfin, kind_of, product_group  # noqa: F401 - the pages' names
 from ..scenario.carry import meetings
@@ -355,6 +357,11 @@ def extras(con, run: dict[str, Any], writer: Writer = None, cache: SeriesCache |
     # change since then as a trade of the day
     prev_ok = n > 1 and run.get("prev_date") is not None and runs[-2]["business_date"] == run["prev_date"]
     cur, prev = sums[-1]["pos"], (sums[-2]["pos"] if prev_ok else None)
+    prev_price_extra = {r["position_id"]: r for r in con.execute(
+        "SELECT position_id, fact->'extra'->>'price_basis' AS price_basis,"
+        " fact->'extra'->>'quality' AS quality, fact->'extra'->'assumptions' AS assumptions"
+        " FROM run_position WHERE run_id = %s AND fact->>'price' IS NOT NULL",
+        (runs[-2]["run_id"],))} if prev_ok else {}
     # month and year to date: the PnL report's sums over the period's runs (``pnl_mtd``, TDM#568), also of the
     # positions the run no longer has
     period = pnl_mtd.totals(con, run, as_of, cache.period if cache is not None else None)
@@ -379,6 +386,11 @@ def extras(con, run: dict[str, Any], writer: Writer = None, cache: SeriesCache |
                 unseen.append(pid)
         if p0 is not None:
             out["prevPrice"] = p0[6]
+            origin, quoted = price_provenance({"price": p0[6], "extra": prev_price_extra.get(pid)}, run["prev_date"])
+            if origin is not None:
+                out["prevPriceOrigin"] = origin
+            if quoted is not None:
+                out["prevPriceDate"] = quoted
             if p[7] is not None and p0[7] is not None:
                 out["spreadChgBp"] = p[7] - p0[7]
         # the day's trades: the run's own record (``pnl.extra.trades``, TDM#557), not the change of the quantity (a

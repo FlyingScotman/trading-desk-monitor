@@ -428,6 +428,8 @@
       p.rollDay = p.cpn.type === 'fix' ? -p.mv * p.mdur * (r() - 0.35) * 0.5e-4 / 30 : 0;
       p.lastPrice = p.price;
       p.prevPrice = round(p.price - (r() - 0.55) * 0.6, 3);
+      p.priceOrigin = p.prevPriceOrigin = 'close';
+      p.priceDate = p.prevPriceDate = null;
       p.bid = round(p.price - 0.03 - r() * 0.08, 3); p.ask = round(p.price + 0.03 + r() * 0.08, 3);
       p.volumeDay = Math.round(r() * 3e9 / (p.group === 'GOV' ? 1 : 3));
     } else {
@@ -522,7 +524,12 @@
     const nb = Math.round(p.notional / 1000);
     p.tradeToday = { qty: p.notional, price: p.price, n: 1, new: true, buy: { n: 1, counted: 1, priced: 1, bonds: nb, face: p.notional, avg: p.price - 0.1 }, net: { bonds: nb, face: p.notional } };
     p.prevNotional = null; p.newToPrev = true;
+    p.prevPrice = p.prevPriceOrigin = p.prevPriceDate = null;
   })();
+  const [stale, modeled] = positions.filter(p => p.cpn && p.prevPrice != null);
+  stale.quality = 'stale_price'; stale.priceOrigin = stale.prevPriceOrigin = 'stale';
+  stale.priceDate = stale.prevPriceDate = addDays(AS_OF, -5); stale.prevPrice = stale.price;
+  modeled.quality = 'model_price'; modeled.priceOrigin = 'model';
   M.positions = positions;
   M.pos = Object.fromEntries(positions.map(p => [p.id, p]));
   // прогон предыдущей даты и закрытые с него позиции (TDM#775; на сервере — extras.prevRun): вымышленная позиция, проданная целиком

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from datetime import date
 from typing import Any
 
 from ..marketdata.adapter import bond_currency, ccy_code
@@ -63,17 +64,41 @@ def _finite(*vs: float | None) -> bool:
 
 
 MARK_ORIGINS = {"model": "model", "par": "par", "reported": "report", "last": "intraday", "legal_close": "close",
-                "close": "close", "waprice": "close"}
-"""``trades[].mark_origin`` by the valuation's ``price_basis`` (TDM#751, the owner's words «модель / внутридневной срез /
-закрытие / отчёт»): ``model`` a model price, ``intraday`` the last price of an intraday cut (``last``), ``close`` the
-exchange's closing price (``legal_close``, ``close``) and the day's weighted average (``waprice``: taken when the day has no
-close, so it is the close's stand-in; at an intraday cut it is the average of the day so far), ``report`` a figure of the
-report, ``par`` the par proxy. A valuation of quality ``stale_price`` is ``stale`` whatever its basis: the price is
-an earlier day's (``mark_date``). A basis not listed (a new one) is None, not a guess."""
+                "close": "close", "waprice": "waprice"}
+"""Position and trade mark origins (TDM#751) by the valuation's ``price_basis``.
+
+``model`` is a model price. ``par`` is the par proxy. ``report`` is the price from the report (``reported``).
+``intraday`` is the last price of an intraday cut (``last``). ``close`` is the exchange closing price
+(``legal_close``, ``close``). ``waprice`` is the weighted average used in the absence of a close.
+At an intraday cut, ``waprice`` is the weighted average through the cut.
+``stale`` takes precedence for quality ``stale_price`` and carries the quote date when known and distinct from
+the run date. An unrecognised basis and quality leave the origin unset.
+"""
 
 
+def price_provenance(fact: dict[str, Any], run_date: date) -> tuple[str | None, str | None]:
+    """Source of the published clean price and, for a stale quote, its date."""
+    if fact.get("price") is None:
+        return None, None
+    extra = fact.get("extra")
+    if not isinstance(extra, dict):
+        return None, None
+    quality = extra.get("quality")
+    if quality == "stale_price":
+        for note in extra.get("assumptions") or ():
+            if isinstance(note, str) and (match := STALE_NOTE_DATE.search(note)):
+                quoted = match.group(1)
+                return "stale", None if quoted == run_date.isoformat() else quoted
+        return "stale", None
+    basis = extra.get("price_basis")
+    if isinstance(basis, str) and basis in MARK_ORIGINS:
+        return MARK_ORIGINS[basis], None
+    if isinstance(quality, str):
+        return {"model_price": "model", "par_proxy": "par", "reported_value": "report"}.get(quality), None
+    return None, None
 
-def mark_of(ref: Any) -> tuple[float | None, str | None, str | None]:
+
+def mark_of(ref: Any, run_date: date) -> tuple[float | None, str | None, str | None]:
     """The valuation price a trade's PnL is measured against (TDM#751): the clean price of ``ref`` in % of the face (the
     unit of the trade's ``price_pct``), where it comes from (``MARK_ORIGINS``) and, of a stale price, its date
     (``mark_date``, ISO; None when the valuation does not say). ``dirty_rub`` is the clean price on the face plus the
@@ -87,12 +112,9 @@ def mark_of(ref: Any) -> tuple[float | None, str | None, str | None]:
         clean = (dirty - (acc if _finite(acc) else 0.0)) / face * 100.0 if _finite(dirty, face) and face else None  # type: ignore[operator]
     if clean is None or not math.isfinite(clean):
         return None, None, None
-    if getattr(ref, "quality", None) == "stale_price":
-        m = next((STALE_NOTE_DATE.search(a) for a in getattr(ref, "assumptions", None) or () if isinstance(a, str)
-                  and STALE_NOTE_DATE.search(a)), None)
-        return clean, "stale", m.group(1) if m else None
-    basis = getattr(ref, "price_basis", None)
-    return clean, MARK_ORIGINS.get(basis) if isinstance(basis, str) else None, None
+    extra = {key: getattr(ref, key, None) for key in ("price_basis", "quality", "assumptions")}
+    origin, quoted = price_provenance({"price": clean, "extra": extra}, run_date)
+    return clean, origin, quoted
 
 
 def trade_pnl(ctx: EodContext, secid: str, terms: Any, ref: BondValuation | None, t: dict[str, Any]) -> dict[str, Any]:
@@ -136,7 +158,7 @@ def trade_pnl(ctx: EodContext, secid: str, terms: Any, ref: BondValuation | None
             now = n * ref.dirty_rub
             out.update(pnl_rub=sign * (now - cost), cost_rub=cost, value_rub=now, flag=flag)
     if ccy_ok and n is not None and math.isfinite(n) and ref is not None and _finite(ref.dirty_rub, ref.face_rub):
-        out["mark_pct"], out["mark_origin"], out["mark_date"] = mark_of(ref)   # the price of the valuation, also where the trade has none
+        out["mark_pct"], out["mark_origin"], out["mark_date"] = mark_of(ref, ctx.business_date)
     return out
 
 
