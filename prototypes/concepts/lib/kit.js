@@ -3555,11 +3555,15 @@
     if (origin === 'stale') return source + (quoted ? ' от ' + f.date(quoted) : ' (дата котировки неизвестна)');
     return source + (on ? ' ' + f.date(on) : '');
   };
-  const pricePairValue = (v, origin, quoted) => K.nfNum('price', v) + (origin === 'stale' ? ' (' + stalePriceLabel(quoted) + ')' : '');
-  K.pricePair = p => {
-    if (p.price == null) return { text: '—', tip: '' };
+  const pricePairValue = (v, origin, quoted, showSource) => {
+    const label = origin === 'stale' ? (showSource && quoted ? 'устаревшая ' : '') + stalePriceLabel(quoted)
+      : showSource && origin === 'model' ? K.tradeMarkOrigin(origin) : '';
+    return v == null ? '—' : K.nfNum('price', v) + (label ? ' (' + label + ')' : '');
+  };
+  K.pricePair = (p, dates) => {
+    if (p.price == null && (!dates || p.prevPrice == null)) return { text: '—', tip: '' };
     const change = K.priceChg(p);
-    if (change == null) {
+    if (change == null && !dates) {
       if (!M.prevRun) return { text: '—', tip: 'Нет прогона за D−1' + (M.prevDate ? ' (' + f.date(M.prevDate) + ')' : '') };
       const trade = p.tradeToday, avg = trade && trade.buy && trade.buy.avg;
       if ((p.newToPrev || (trade && trade.new)) && avg != null) {
@@ -3568,11 +3572,13 @@
       const tip = p.newToPrev ? 'Позиции не было в прогоне за D−1' : 'В прогоне за D−1 нет цены позиции';
       return { text: '—', tip };
     }
-    const delta = K.withNegFmt('minus', () => K.priceChgText(change));
+    const delta = change == null ? '' : ' (' + K.withNegFmt('minus', () => K.priceChgText(change)) + ')';
+    const from = dates ? dates.from : M.prevDate, to = dates ? dates.to : M.asOf;
     return {
-      text: pricePairValue(p.prevPrice, p.prevPriceOrigin, p.prevPriceDate) + ' → ' +
-        pricePairValue(p.price, p.priceOrigin, p.priceDate) + ' (' + delta + ')',
-      tip: pricePairSource(p.prevPriceOrigin, p.prevPriceDate, M.prevDate) + ' → ' + pricePairSource(p.priceOrigin, p.priceDate, M.asOf),
+      text: pricePairValue(p.prevPrice, p.prevPriceOrigin, p.prevPriceDate, dates) + ' → ' +
+        pricePairValue(p.price, p.priceOrigin, p.priceDate, dates) + delta,
+      tip: (p.prevPrice == null ? 'нет цены на начало' : pricePairSource(p.prevPriceOrigin, p.prevPriceDate, from)) +
+        ' → ' + (p.price == null ? 'нет цены на конец' : pricePairSource(p.priceOrigin, p.priceDate, to)),
     };
   };
   K.pricePairHtml = p => {
@@ -4814,7 +4820,7 @@
   // средневзвешенная, отчёт, номинал (допущение), устаревшая цена (последняя цена более раннего дня;
   // mark_date — её дата)
   K.TRADE_MARK_ORIGIN = { model: 'модель', intraday: 'внутридневной срез', close: 'закрытие', report: 'отчёт', par: 'номинал (допущение)',
-    waprice: 'средневзвешенная', stale: 'устаревшая цена', mixed: 'разные у сделок' };
+    waprice: 'средневзвешенная', stale: 'устаревшая цена', mixed: 'разные у сделок', trade: 'цена сделки' };
   K.tradeMarkOrigin = (origin, date) => origin === 'stale' && date ? 'последняя цена от ' + date.slice(8, 10) + '.' + date.slice(5, 7) : K.TRADE_MARK_ORIGIN[origin] || origin;
   K.tradeMarkTitle = (origin, date) => 'Цена оценки: чистая цена, по которой прогон оценил бумагу, % номинала (как цена сделки); PnL сделки считается от неё' +
     (origin ? '. Откуда: ' + K.tradeMarkOrigin(origin, date) : '');

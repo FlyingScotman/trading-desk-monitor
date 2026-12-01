@@ -21,7 +21,8 @@ const ROOT = path.join(__dirname, '..', '..', 'prototypes'), ORIGIN = 'http://de
 const TYPES = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json' };
 const BAD = /\bNaN\b|\bnull\b|\bundefined\b/;
 
-async function open(browser, { width = 1440, theme = 'dark', delay, run = RUN, screen = 'c19-pnl-history.html' } = {}) {
+async function open(browser, { width = 1440, theme = 'dark', delay, run = RUN, screen = 'c19-pnl-history.html',
+  position = FX.position, positionsHistory } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 } }), pg = await ctx.newPage(), errors = [], calls = [];
   await ctx.addInitScript(t => { try { localStorage.clear(); localStorage.setItem('concepts-theme', t); } catch (e) { } }, theme);
   pg.on('pageerror', e => errors.push('pageerror: ' + e.message));
@@ -37,22 +38,118 @@ async function open(browser, { width = 1440, theme = 'dark', delay, run = RUN, s
       const d = delay ? await delay(u) : null;
       return json(d || FX.period);
     }
-    if (u.pathname === '/api/v1/history/pnl/position') return json(FX.position[u.searchParams.get('position_book') + '|' + u.searchParams.get('position_id')]);
+    if (u.pathname === '/api/v1/history/pnl/position') return json(position[u.searchParams.get('position_book') + '|' + u.searchParams.get('position_id')]);
     if (u.pathname === '/api/v1/history/pnl/curves') return json(FX.curves);
     if (u.pathname === '/api/v1/history/pnl/checks') return json(FX.checks);
+    if (u.pathname === '/api/v1/history/positions' && positionsHistory) return json(positionsHistory);
     if (u.pathname.startsWith('/api/')) return route.fulfill({ status: 404, contentType: 'application/json', body: '{"detail":"нет в тесте"}' });
     const f = path.join(ROOT, decodeURIComponent(u.pathname));
     if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) return route.fulfill({ status: 404, body: '' });
     return route.fulfill({ status: 200, contentType: TYPES[path.extname(f)] || 'application/octet-stream', body: fs.readFileSync(f) });
   });
   await pg.goto(ORIGIN + '/concepts/' + screen);
-  await pg.waitForSelector(screen === 'c19-pnl-history.html' ? '.k-kpis' : '[data-vk="c10-factor-matrix"]');
+  const ready = { 'c19-pnl-history.html': '.k-kpis', 'c10-pnl-explain.html': '[data-vk="c10-factor-matrix"]',
+    'c11-history.html': '#pTop table.k-tbl' };
+  await pg.waitForSelector(ready[screen]);
   return { pg, ctx, errors, calls };
 }
 const mn = (pg, v) => pg.evaluate(x => KIT.f.mn(x, 1), v);
 // the screen is drawn in the same task as its tab is marked (hashchange → renderScreen)
 const tab = async (pg, key) => { await pg.locator('#tabs [data-tab=' + key + ']').click(); await pg.waitForSelector('#tabs [data-tab=' + key + '].on'); };
 const wfNames = pg => pg.evaluate(() => echarts.getInstanceByDom(document.getElementById('wf')).getOption().xAxis[0].data);
+
+test('C19 prices in the matrix and position, including the first day and a quantity change', { skip: !pw }, async () => {
+  const browser = await pw.chromium.launch();
+  try {
+    const ref = 'DEMO-A|CORP-1', period = structuredClone(FX.period), position = structuredClone(FX.position);
+    const d = position[ref], first = d.days[0], last = d.days.at(-1), mark = {
+      priceStart: { price: 98.4, date: first.prevDate, origin: 'stale', priceDate: '2026-09-23' },
+      priceEnd: { price: 99.15, date: last.date, origin: 'model' },
+    };
+    Object.assign(period.positions.find(p => p.ref === ref), mark);
+    Object.assign(d, mark);
+    const closed = period.positions.find(p => p.ref === 'DEMO-A|CLOSED');
+    closed.priceStart = { price: null, date: closed.firstDate, entered: true };
+    closed.priceEnd = { price: 100, date: closed.lastDate, origin: 'close', closed: true };
+    Object.assign(first.inputs, { source: 'previous_row', cleanPrev: 98.4, prevPriceOrigin: 'stale',
+      prevPriceDate: '2026-09-23', clean: 98.65, priceOrigin: 'model', ytmPrev: 10.1, quantityPrev: 10, quantity: 11 });
+    first.priceChg = 0.25;
+    Object.assign(last.inputs, { clean: 99.15, priceOrigin: 'model' });
+    const { pg, errors } = await open(browser, { delay: () => period, position });
+    await tab(pg, 'matrix');
+    const toggle = pg.getByRole('checkbox', { name: 'цены', exact: true });
+    assert.equal(await pg.locator('#mt th.period-price').count(), 0);
+    await toggle.check();
+    const row = pg.locator('#mt tbody tr').filter({ has: pg.locator('button[data-ref="' + ref + '"]') });
+    const pair = row.locator('td.period-price');
+    assert.match(await pair.innerText(), /98\.400 \(устаревшая от 23\.09\) → 99\.150 \(модель\) \(\+0\.75 п\.п\.\)/);
+    assert.match(await pair.getAttribute('title'), /устаревшая цена от 23\.09\.26 → модель/);
+    const closedPair = pg.locator('#mt tbody tr').filter({ has: pg.locator('button[data-ref="DEMO-A|CLOSED"]') }).locator('td.period-price');
+    assert.match(await closedPair.innerText(), /появилась 28\.09 → закрыта 02\.10/);
+    assert.ok((await pg.locator('#mt tr.grp td:nth-child(2)').allTextContents()).every(x => x === ''));
+    await toggle.uncheck();
+    assert.equal(await pair.count(), 0);
+    await row.locator('button.link').click();
+    const tile = pg.locator('[data-kpi="period-price"]');
+    await tile.waitFor();
+    assert.match(await tile.textContent(), /Цена за период[\s\S]*98\.400[\s\S]*99\.150[\s\S]*\+0\.75 п\.п\./);
+    const daily = pg.locator('#pDays tr[data-d="' + first.date + '"]');
+    const fields = await daily.evaluate(tr => Object.fromEntries([...tr.closest('table').tHead.rows[0].cells]
+      .map((th, i) => [th.textContent, tr.cells[i].textContent])));
+    assert.match(fields['Цена D−1'], /98\.400.*от 23\.09/);
+    assert.match(fields['Цена D'], /98\.650.*модель/);
+    assert.equal(fields['Δ цены'], '+0.25 п.п.');
+    assert.equal(fields['Доходность D−1'], '10.10%');
+    assert.equal(await daily.evaluate(tr => {
+      const th = [...tr.closest('table').tHead.rows[0].cells].find(c => c.textContent.startsWith('DV01'));
+      return tr.cells[th.cellIndex].getAttribute('title');
+    }), null);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
+test('C11 compares runs for illiquid bonds and keeps MOEX closes on the price chart', { skip: !pw }, async () => {
+  const browser = await pw.chromium.launch();
+  try {
+    const run = JSON.parse(RUN), [illiquid, fallback] = run.positions.filter(p => p.instrType === 'BOND');
+    Object.assign(illiquid, { name: 'Synthetic illiquid', shortName: 'Synthetic illiquid' });
+    Object.assign(fallback, { name: 'Synthetic market only', shortName: 'Synthetic market only' });
+    run.positions = [illiquid, fallback];
+    const dates = ['2026-10-12', run.asOf], data = { notional: [10, 10], dv01: [5, 5], mv: [1000, 1000] };
+    const positionsHistory = { dates, series: {
+      [illiquid.id]: { ...data, price: [null, 100.2], valuationPrice: [98.4, 99.15] },
+      [fallback.id]: { ...data, price: [101.25, null] },
+    } };
+    const { pg, errors } = await open(browser, { screen: 'c11-history.html', run: JSON.stringify(run), positionsHistory });
+    const tbl = pg.locator('#pTop table.k-tbl');
+    const priceFields = row => row.evaluate(tr => Object.fromEntries([...tr.closest('table').tHead.rows[0].cells]
+      .filter(th => ['price1', 'price2', 'dP'].includes(th.dataset.k)).map(th => {
+        const c = tr.cells[th.cellIndex];
+        return [th.dataset.k, [th.textContent, c.textContent, c.querySelector('span')?.title || '']];
+      })));
+    const illiquidRow = tbl.locator('tbody tr.row').filter({ hasText: 'Synthetic illiquid' });
+    const fields = await priceFields(illiquidRow);
+    assert.deepEqual(fields, { price1: ['Цена D₁% ном.', '98.400', 'Цена оценки прогона'],
+      price2: ['Цена D₂% ном.', '99.150', 'Цена оценки прогона'], dP: ['Δ ценып.п.', '+0.75', ''] });
+    const other = await priceFields(tbl.locator('tbody tr.row').filter({ hasText: 'Synthetic market only' }));
+    assert.deepEqual(other.price1.slice(1), ['101.250', 'Закрытие MOEX · нет цены оценки прогона']);
+    assert.deepEqual(other.price2.slice(1), ['—', 'Нет цены оценки прогона и закрытия MOEX']);
+    assert.equal(other.dP[1], '—');
+    await pg.locator('#pTop .k-colbtn').click();
+    assert.equal(await pg.locator('.k-colmenu input[data-col="price1"]').isChecked(), true);
+    assert.equal(await pg.locator('.k-colmenu input[data-col="price2"]').isChecked(), true);
+    await pg.keyboard.press('Escape');
+    await illiquidRow.click();
+    await pg.locator('#pPos').getByRole('button', { name: 'цена', exact: true }).click();
+    const plot = await pg.waitForFunction(() => {
+      const el = document.querySelector('#pPos .chart');
+      const s = echarts.getInstanceByDom(el)?.getOption().series[0];
+      return s?.name === 'Цена' ? s.data : false;
+    });
+    assert.deepEqual(await plot.jsonValue(), [null, 100.2]);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
 
 test('C10 and C19 show yield attribution only when the selection has a nonzero amount',
   { skip: !pw && 'нет Playwright', timeout: 60000 }, async () => {
@@ -570,7 +667,7 @@ test('C19 as a file: the demo says the period needs the server, tabs work, no er
   } finally { await browser.close(); }
 });
 
-test('C19 on a served synthetic store renders A, B, C from the real /period', { skip: !pw || !BASE, timeout: 60000 }, async () => {
+test('C19 on a served synthetic store renders A–F from the real API', { skip: !pw || !BASE, timeout: 60000 }, async () => {
   const browser = await pw.chromium.launch();
   try {
     const pg = await browser.newPage({ viewport: { width: 1280, height: 900 } }), errors = [];
@@ -582,7 +679,16 @@ test('C19 on a served synthetic store renders A, B, C from the real /period', { 
     for (const k of ['summary', 'days', 'positions', 'buckets', 'keys']) assert.ok(k in d, k);
     await pg.waitForSelector('.k-kpis');
     assert.ok((await pg.locator('.k-kpi').first().innerText()).includes(await mn(pg, d.summary.total)));
-    for (const key of ['matrix', 'carry', 'decomp']) { await tab(pg, key); await pg.waitForSelector('.k-kpis, .k-empty'); assert.ok(!BAD.test(await pg.locator('#main').innerText()), key); }
+    const screens = { matrix: '#mt table', carry: '#ct table', decomp: '#main .k-kpis' };
+    for (const [key, selector] of Object.entries(screens)) {
+      await tab(pg, key);
+      await pg.waitForSelector(selector + ', #main .k-empty');
+      assert.ok(!BAD.test(await pg.locator('#main').innerText()), key);
+      if (key === 'matrix' && d.positions.some(p => p.priceEnd)) {
+        await pg.getByRole('checkbox', { name: 'цены', exact: true }).check();
+        await pg.locator('#mt td.period-price').filter({ hasText: /\d+\.\d{3}/ }).first().waitFor();
+      }
+    }
     // D, E, F on the real /curves, /position, /checks: drawn (a table or «нет данных»), no NaN / null, no console error
     const READY = { curves: '#cvLin table, #cvBody .k-empty', position: '#pDays table, #pBody .k-empty', control: '#ckList table, #ckList .k-empty' };
     for (const key of ['curves', 'position', 'control']) {

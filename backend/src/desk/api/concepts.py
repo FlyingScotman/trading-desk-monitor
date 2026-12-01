@@ -853,6 +853,7 @@ def positions_history(con, run: dict[str, Any], ids: list[str] | None = None, fr
                     pts[i] = p
             qty.append(n_bonds)
             s["price"].append(x[0] if x else (f.get("price") if d == run["business_date"] else None))
+            s["valuationPrice"].append(last[6] if pid in secid and ps is not None and last else None)
             s["ytm"].append(None if flt or not x else x[1])
             s["spr"].append(x[2] if x else None)
             s["zspr"].append(x[4] if x else None)
@@ -1013,7 +1014,7 @@ def point_flag(h: tuple, book_date: str | None, d: date, valued: bool) -> list[s
     return ["minor", "; ".join(notes)] if notes else None
 
 
-OPTIONAL = ("zspr", "dm", "dmPx", "icpi", "ir", "bei", "cpi", "ofzSpr", "ofzRuo")
+OPTIONAL = ("zspr", "dm", "dmPx", "icpi", "ir", "bei", "cpi", "ofzSpr", "ofzRuo", "valuationPrice")
 """Series of ``positions_history`` given only when the position has a value (``ofzSpr``: an OFZ's spread risk to the
 KBD, runs of 0.2.6 on; ``basis`` is its par-par basis then, its spread to RUONIA before; ``ofzRuo``: its RUONIA risk
 computed apart from the basis, runs of 0.2.7 on, TDM#213: what the «КБД» view takes off RUONIA, the basis before): MOEX's Z-spread to the KBD, the desk's

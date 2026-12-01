@@ -19,7 +19,7 @@
   const st = {
     screen: 'decomp', preset: 'mtd', from: M.asOf.slice(0, 8) + '01', to: M.asOf, gran: 'auto', assetClass: '', issuer: '', q: '',
     lens: 'explain', carryNet: true, btMode: 'explain', mode: 'cum', selComp: 'total', selGroup: null, wfBreak: 'none',
-    mgroup: 'type', mlens: 'explain', mcarry: 'net', collapsed: new Set(), msort: null, mdir: -1, cell: null, heat: true,
+    mgroup: 'type', mlens: 'explain', mcarry: 'net', collapsed: new Set(), msort: null, mdir: -1, cell: null, heat: true, prices: false,
     cmode: 'net', cgroup: 'none', csort: 'net',
     position: null, positionDate: null, ui: {},  // E's selection (openPosition); ui — free room for D/E/F
   };
@@ -385,7 +385,8 @@
     render(main) {
       if (!prep.summary.rows) { main.innerHTML = lede('matrix') + emptyNote(); return; }
       main.innerHTML = lede('matrix') + '<div class="k-panel"><div class="hd ctl"><label>Строки <select id="mg">' + MGROUPS.map(([v, l]) => '<option value="' + v + '">' + l + '</option>').join('') + '</select></label>' +
-        '<span id="mlSeg"></span><span id="mcSeg"></span><label class="netbox"><input type="checkbox" id="mheat"' + (st.heat ? ' checked' : '') + '> подсветка</label><span class="sp"></span>' +
+        '<span id="mlSeg"></span><span id="mcSeg"></span><label class="netbox"><input type="checkbox" id="mheat"' + (st.heat ? ' checked' : '') + '> подсветка</label>' +
+        '<label class="netbox"><input type="checkbox" id="mprices"' + (st.prices ? ' checked' : '') + '> цены</label><span class="sp"></span>' +
         '<button class="k-btn" id="mexp">Раскрыть все</button><button class="k-btn" id="mcol">Свернуть</button></div></div>' +
         '<div class="mwrap"><div class="k-panel"><div class="bd flush tscroll" style="max-height:640px" id="mt"></div></div>' +
         '<div class="k-panel"><div class="hd"><h3 id="cellTitle">Ячейка</h3></div><div class="bd" id="cellBox"><p class="mut">Щёлкните ячейку: здесь появится её накопление и дни с наибольшим вкладом.</p></div></div></div>';
@@ -393,6 +394,7 @@
       segInto($('mlSeg'), [['explain', 'Explain'], ['attr', 'Атрибуция']], st.mlens, v => { st.mlens = v; st.msort = null; st.cell = null; renderScreen(); });
       if (st.mlens === 'explain') segInto($('mcSeg'), [['net', 'Кэрри нетто'], ['split', 'Брутто + фонд.'], ['comp', 'Компоненты']], st.mcarry, v => { st.mcarry = v; st.msort = null; st.cell = null; renderScreen(); });
       $('mheat').onchange = e => { st.heat = e.target.checked; renderScreen(); };
+      $('mprices').onchange = e => { st.prices = e.target.checked; renderScreen(); };
       const defs = P.visibleRows(P.componentRows(st.mlens, { carry: st.mcarry, split: prep.split, keys: prep.keys, curves: prep.curves }), prep.summary, prep.days.concat(prep.positions))
         .concat([{ k: 'total', l: 'Итог', d: 'Сумма компонент позиции за период', v: a => (a ? a.total : null) }]);
       const groups = P.matrix(prep.positions, st.mgroup, defs, labels());
@@ -406,15 +408,24 @@
         return '<td class="n cell' + (on ? ' on' : '') + '"' + (heat ? ' style="' + heat + '"' : '') + ' data-id="' + esc(id) + '" data-j="' + j + '">' + (v == null ? NA() : Math.abs(v) < 5e3 ? '<span class="mut3">·</span>' : mn(v)) + '</td>';
       };
       const cov = d => (d.cover ? d.cover(prep.summary) : '');
-      const head = '<tr><th class="stick">' + MGROUPS.find(x => x[0] === st.mgroup)[1].replace('→', '/') + '</th>' + defs.map((d, j) => '<th class="n sortable' + (j === sc ? ' sorted' : '') + '" data-j="' + j + '" title="' + esc((d.d || '') + (cov(d) ? ' Покрытие: ' + cov(d) + '.' : '')) + '">' + (d.color ? sw(d) : '') + esc(d.l) + (cov(d) ? '<br><span class="mut3">' + esc(cov(d)) + '</span>' : '') + (j === sc ? (st.mdir < 0 ? ' ↓' : ' ↑') : '') + '</th>').join('') + '</tr>';
+      const noPrice = st.prices ? '<td></td>' : '';
+      const price = p => {
+        if (!st.prices) return '';
+        if (P.isDeal(p)) return noPrice;
+        const { text, detail, tip } = P.periodPrice(K, p);
+        return '<td class="n period-price" title="' + esc(tip) + '">' + esc(text) +
+          (detail ? '<br><small class="mut3">' + esc(detail) + '</small>' : '') + '</td>';
+      };
+      const priceHead = st.prices ? '<th class="n period-price">Цена за период<br><span class="mut3">% ном.</span></th>' : '';
+      const head = '<tr><th class="stick">' + MGROUPS.find(x => x[0] === st.mgroup)[1].replace('→', '/') + '</th>' + priceHead + defs.map((d, j) => '<th class="n sortable' + (j === sc ? ' sorted' : '') + '" data-j="' + j + '" title="' + esc((d.d || '') + (cov(d) ? ' Покрытие: ' + cov(d) + '.' : '')) + '">' + (d.color ? sw(d) : '') + esc(d.l) + (cov(d) ? '<br><span class="mut3">' + esc(cov(d)) + '</span>' : '') + (j === sc ? (st.mdir < 0 ? ' ↓' : ' ↑') : '') + '</th>').join('') + '</tr>';
       let body = '';
       groups.forEach(g => {
         const open = !st.collapsed.has(g.key);
-        body += '<tr class="grp"><td class="stick"><button class="tw" data-g="' + esc(g.key) + '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '</button>' + esc(g.l) + ' <span class="mut3">' + g.n + '</span></td>' + g.v.map((v, j) => cell(v, j, 'g|' + g.key)).join('') + '</tr>';
-        if (open) g.kids.forEach(k => { body += '<tr><td class="stick kid"><button class="link" data-ref="' + esc(k.ref) + '">' + esc(k.p.name || k.p.positionId) + '</button> <span class="mut3">' + esc(k.p.book) + (k.p.closed ? ' · закрыта' : '') + '</span></td>' + k.v.map((v, j) => cell(v, j, 'p|' + k.ref)).join('') + '</tr>'; });
+        body += '<tr class="grp"><td class="stick"><button class="tw" data-g="' + esc(g.key) + '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '</button>' + esc(g.l) + ' <span class="mut3">' + g.n + '</span></td>' + noPrice + g.v.map((v, j) => cell(v, j, 'g|' + g.key)).join('') + '</tr>';
+        if (open) g.kids.forEach(k => { body += '<tr><td class="stick kid"><button class="link" data-ref="' + esc(k.ref) + '">' + esc(k.p.name || k.p.positionId) + '</button> <span class="mut3">' + esc(k.p.book) + (k.p.closed ? ' · закрыта' : '') + '</span></td>' + price(k.p) + k.v.map((v, j) => cell(v, j, 'p|' + k.ref)).join('') + '</tr>'; });
       });
       const tot = defs.map(d => (d.k === 'total' ? prep.summary.total : d.v(prep.summary)));
-      $('mt').innerHTML = '<table class="k-tbl" data-vk="c19-period-matrix" data-title="Матрица PnL за период, ' + UNIT + '"><thead>' + head + '</thead><tbody>' + body + '</tbody><tfoot><tr><td class="stick">Итого</td>' + tot.map(v => tdv(v)).join('') + '</tr></tfoot></table>';
+      $('mt').innerHTML = '<table class="k-tbl" data-vk="c19-period-matrix" data-title="Матрица PnL за период, ' + UNIT + '"><thead>' + head + '</thead><tbody>' + body + '</tbody><tfoot><tr><td class="stick">Итого</td>' + noPrice + tot.map(v => tdv(v)).join('') + '</tr></tfoot></table>';
       $('mt').querySelectorAll('th.sortable').forEach(th => th.onclick = () => { const j = +th.dataset.j; if (j === sc) st.mdir = -st.mdir; else { st.msort = j; st.mdir = -1; } renderScreen(); });
       $('mt').querySelectorAll('[data-g]').forEach(b => b.onclick = () => { const g = b.dataset.g; if (st.collapsed.has(g)) st.collapsed.delete(g); else st.collapsed.add(g); renderScreen(); });
       $('mt').querySelectorAll('[data-ref]').forEach(b => b.onclick = () => openPosition(b.dataset.ref));

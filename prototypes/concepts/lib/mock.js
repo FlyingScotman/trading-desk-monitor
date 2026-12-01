@@ -861,7 +861,7 @@
     Object.keys(p.dv01ByCurve).forEach(c => { if (p.dv01ByCurve[c] && (M.curve[c] || {}).kind !== 'basis') curves[c] = dates.map((_, i) => p.dv01ByCurve[c] * sc(i)); });
     // флоатер (R35): DM ядра — по прогонам последних недель, оценка по цене — за всю историю, как у живого прогона
     const dm = p.cpn && p.cpn.type === 'float' ? { dm: spr.map((v, i) => i >= n - 15 ? v : null), dmPx: spr.slice() } : {};
-    return Object.assign({ dates, price, ytm, spr, notional, dv01, cs01, basis, mv, curves, bench, fromRuns: false }, dm);
+    return Object.assign({ dates, price, valuationPrice: price, ytm, spr, notional, dv01, cs01, basis, mv, curves, bench, fromRuns: false }, dm);
   };
   M.histSource = 'positions';
 

@@ -6,6 +6,7 @@
 'use strict';
 const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
 const { loadRun, unknownKeys, jsCode, SERVER_KEYS } = require('./fixtures/concepts_run');
+const Period = require('../../prototypes/concepts/lib/pnl-period.js');
 const DIR = path.join(__dirname, '..', '..', 'prototypes', 'concepts');
 const P = f => fs.readFileSync(path.join(DIR, f), 'utf8');
 let n = 0; const t = (name, f) => { f(); n++; console.log('ok', name); };
@@ -148,6 +149,30 @@ t('Цена D−1 → D: формат, источник, отсутствие о
   assert.strictEqual(K.pricePairHtml({ price: null }), '<span class="mut3">—</span>');
   M.prevRun = null;
   assert.match(K.pricePairHtml(added), /title="Нет прогона за D−1 \(20\.10\.26\)">—/);
+});
+
+t('C19: prices from period boundaries, opening/closing trades, stale and model marks', () => {
+  const { K } = load();
+  const start = { price: 98.4, date: '2026-10-01', origin: 'close' };
+  const end = { price: 99.15, date: '2026-10-09', origin: 'close' };
+  const pair = (a, b) => Period.periodPrice(K, { priceStart: a, priceEnd: b });
+  assert.deepStrictEqual(pair(start, end), {
+    text: '98.400 → 99.150 (+0.75 п.п.)', detail: '01.10 → 09.10',
+    tip: 'закрытие 01.10.26 → закрытие 09.10.26',
+  });
+  const bought = { ...start, date: '2026-10-02', origin: 'trade', bought: true };
+  const sold = { ...end, sold: true, soldPrice: 99.25 };
+  assert.strictEqual(pair(bought, sold).detail, 'куплена 02.10 по 98.400 → продана 09.10 по 99.250');
+  assert.strictEqual(pair(bought, { ...sold, soldPrice: null }).detail, 'куплена 02.10 по 98.400 → продана 09.10');
+  assert.match(pair(bought, sold).tip, /цена сделки 02\.10\.26.*Средняя цена продажи 99\.250 % ном\./);
+  assert.strictEqual(pair({ ...bought, price: null }, end).text, '— → 99.150');
+  const entered = { price: null, date: '2026-10-02', entered: true };
+  assert.strictEqual(pair(entered, { ...end, closed: true }).detail, 'появилась 02.10 → закрыта 09.10');
+  const stale = { ...start, origin: 'stale', priceDate: '2026-09-30' };
+  const model = { ...end, origin: 'model' };
+  assert.strictEqual(pair(stale, model).text, '98.400 (устаревшая от 30.09) → 99.150 (модель) (+0.75 п.п.)');
+  assert.match(pair(stale, model).tip, /устаревшая цена от 30\.09\.26 → модель 09\.10\.26/);
+  assert.deepStrictEqual(pair(null, null), { text: '—', detail: '', tip: '' });
 });
 
 t('real.js передаёт цены и источники обоих прогонов', () => {
