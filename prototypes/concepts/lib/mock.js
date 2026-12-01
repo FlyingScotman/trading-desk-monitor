@@ -537,7 +537,7 @@
   // o.funding = 'not_configured' — фондирование не настроено целиком ----------
   (function () {
     const base = positions.map(p => ({ id: p.id, book: p.book, entity: p.entity, ccy: p.ccy, group: p.group, kind: p.kind, isin: p.isin,
-      mv: p.mv, dv01: p.dv01, cs01: p.cs01 || p.ofzSpr01 || 0, ytm: p.ytm, curCpn: p.curCpn, mdur: p.mdur, tenor: p.tenor, years: p.yearsToMat,
+      mv: p.mv, notionalRub: p.notionalRub, dv01: p.dv01, cs01: p.cs01 || p.ofzSpr01 || 0, ytm: p.ytm, curCpn: p.curCpn, mdur: p.mdur, tenor: p.tenor, years: p.yearsToMat,
       flt: !!(p.cpn && p.cpn.type === 'float'), rating: p.rating, fundRate: p.fundRate }));
     const NO_RULE_BOOK = 'IC-BND', DEFAULT_RATE_ENTITY = 'AM';
     const days = (a, b) => Math.round((parse(b) - parse(a)) / 864e5);
@@ -563,7 +563,7 @@
       base.forEach(b => {
         const r = rng('c17' + b.id), x = { positionId: b.id, bookId: b.book, entity: b.entity, secid: M.deal(b) ? null : b.isin, ccy: b.ccy,
           kind: window.INSTR && M.pos[b.id] ? window.INSTR.kindOf(M.pos[b.id]) : b.kind, quality: 'exact',
-          dv01: b.dv01, cs01: b.cs01, fxRate: M.fx[b.ccy] || 1, inCcy: null,
+          dv01: b.dv01, cs01: b.cs01, notionalRub: b.notionalRub, fxRate: M.fx[b.ccy] || 1, inCcy: null,
           carry: null, coupon: null, pull: null, rolldown: null, funding: null, net: null, fundingState: 'funded', fundingSource: 'adapter',
           fundingRate: null, fundingRuleId: null, fundingNote: null, spreadRoll: null, spreadRollBp: null, spreadCurve: null, carryMethod: null, code: null, detail: null };
         // кэрри
@@ -619,24 +619,31 @@
       ];
       // итоги — как assemble сервера (scenario/carry.py)
       const SUMS = ['carry', 'coupon', 'pull', 'rolldown', 'spreadRoll'];
-      const grp = () => Object.assign(Object.fromEntries(SUMS.concat(['dv01', 'cs01', 'funding', 'fundingNoCarry', 'fundingBookLevel', 'fundingTotal', 'net', 'netKnown']).map(k => [k, null])),
-        { nPositions: 0, nCovered: 0, nNotCovered: 0, nFunded: 0, nFundingMissing: 0, nCoveredNoFunding: 0, nNoCarryNoFunding: 0 });
+      const grp = () => Object.assign(Object.fromEntries(SUMS.concat(['dv01', 'cs01', 'funding', 'fundingNoCarry', 'fundingBookLevel', 'fundingTotal', 'net', 'netKnown', 'missingFundingNotionalRub']).map(k => [k, null])),
+        { nPositions: 0, nCovered: 0, nNotCovered: 0, nFunded: 0, nFundingMissing: 0, nCoveredNoFunding: 0, nNoCarryNoFunding: 0, nFundingMissingWithNotional: 0 });
       const add = (g, k, v) => { if (v != null) g[k] = (g[k] || 0) + v; };
       const G = { book: {}, entity: {}, ccy: {}, kind: {} }, tot = grp(), at = (d, k) => G[d][k] || (G[d][k] = grp());
       out.forEach(x => [tot, at('book', x.bookId), at('entity', x.entity || '—'), at('ccy', x.ccy || '—'), at('kind', x.kind || '—')].forEach(g => {
         g.nPositions++; g[x.carry != null ? 'nCovered' : 'nNotCovered']++; SUMS.forEach(k => add(g, k, x[k])); add(g, 'dv01', x.dv01); add(g, 'cs01', x.cs01);
         if (x.funding != null) { add(g, x.carry != null ? 'funding' : 'fundingNoCarry', x.funding); g.nFunded += x.fundingState === 'funded'; if (x.carry != null) add(g, 'netKnown', x.carry + x.funding); }
-        else { g.nFundingMissing++; g.nCoveredNoFunding += x.carry != null; g.nNoCarryNoFunding += x.carry == null && !noFunding; }
+        else {
+          g.nFundingMissing++; g.nCoveredNoFunding += x.carry != null; g.nNoCarryNoFunding += x.carry == null && !noFunding;
+          if (!noFunding && Number.isFinite(x.notionalRub)) {
+            add(g, 'missingFundingNotionalRub', Math.abs(x.notionalRub)); g.nFundingMissingWithNotional++;
+          }
+        }
       }));
       cash.forEach(c => [tot, at('book', c.book), at('entity', c.entity), at('ccy', c.ccy)].forEach(g => { g.fundingBookLevel = (g.fundingBookLevel || 0) + c.amount; }));
-      // как _close сервера: fundingTotal = funding + fundingNoCarry + fundingBookLevel; net — правило B1, строгое: у позиции
-      // без прогноза фондирование null — fundingNoCarry, fundingTotal и net группы null
+      // Как _close сервера: сумма известного фондирования позиций и остатков ДС.
       const close = g => {
-        const strict = g.nNoCarryNoFunding;
-        if (strict) g.fundingNoCarry = null;
-        if (!noFunding && !strict) { g.fundingBookLevel = g.fundingBookLevel || 0; g.fundingTotal = (g.funding || 0) + (g.fundingNoCarry || 0) + g.fundingBookLevel; }
-        if (!noFunding) g.fundingBookLevel = g.fundingBookLevel || 0;
-        if (!noFunding && !strict && g.carry != null && g.funding != null && !g.nCoveredNoFunding) g.net = g.carry + g.fundingTotal;
+        if (!noFunding) {
+          const hasFunding = [g.funding, g.fundingNoCarry, g.fundingBookLevel].some(v => v != null);
+          g.funding = g.funding ?? 0; g.fundingNoCarry = g.fundingNoCarry ?? 0; g.fundingBookLevel = g.fundingBookLevel ?? 0;
+          if (hasFunding || !g.nFundingMissing) {
+            g.fundingTotal = g.funding + g.fundingNoCarry + g.fundingBookLevel;
+            if (g.carry != null) g.net = g.carry + g.fundingTotal;
+          }
+        }
         return g;
       };
       const sorted = o2 => Object.fromEntries(Object.keys(o2).sort().map(k => [k, close(o2[k])]));

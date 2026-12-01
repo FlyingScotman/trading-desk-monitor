@@ -23,6 +23,7 @@
 .c17-sum .n { text-align: right; white-space: nowrap; }
 .c17-sum .tot { border-top: 1px solid var(--line-2); padding-top: 3px; font-weight: 650; }
 .c17-sum .sub { color: var(--fg-2); padding-left: 14px; font-size: 12px; }
+.c17-sum .sub.sub2 { padding-left: 28px; }
 .c17-sumwrap { display: flex; gap: 10px 28px; flex-wrap: wrap; align-items: flex-start; }
 .c17-sumwrap .side { flex: 1; min-width: 220px; font-size: 12px; color: var(--fg-2); }
 .c17-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
@@ -89,10 +90,12 @@
     carry: 'Кэрри до горизонта: полное изменение стоимости позиции, если кривые перенести на дату горизонта, — полученные купоны и изменение грязной цены ' +
       '(купон, приближение к номиналу, roll-down по кривой). В режиме «roll по спреду» в него входит и сдвиг спреда по кривой бумаг того же рейтинга. ' +
       'Фондирование в кэрри не входит — это отдельная колонка (#168). Считает ядро (horizon_portfolio) на рынке прогона.',
-    funding: K.tips.funding + '\nЗа период (дата прогона, горизонт]: позиции и остатки держатся, ставки — по пути КС. «не настроено» — нет правил фондирования, а не 0.',
-    net: 'Нетто = Кэрри + Фондирование. У группы в нетто входит и фондирование позиций без прогноза кэрри и остатков ДС (строка «фондирование без прогноза кэрри»). ' +
-      '«—» — у какой-нибудь позиции группы (с прогнозом или без) фондирование не посчитано или в группе нет позиций с прогнозом кэрри (правило B1). ' +
-      'Нетто не подменяется кэрри; нетто позиций с кэрри и фондированием — в подписи.',
+    funding: K.tips.funding + '\nЗа период (дата прогона, горизонт]: позиции и остатки держатся, ставки — по пути КС. ' +
+      'Итог включает посчитанное фондирование позиций и остатков ДС. Если в группе оно неизвестно у всех позиций и строк остатков ДС нет, итог пуст. ' +
+      '«Не настроено» означает, что для прогона нет правил фондирования.',
+    net: 'Нетто группы складывается из кэрри всех позиций с прогнозом и посчитанного фондирования позиций и остатков ДС. ' +
+      'Кэрри позиции с пропуском входит без её фондирования. Для итога нужны прогноз кэрри и посчитанное фондирование группы. ' +
+      'Для нетто отдельной позиции нужны обе её суммы.',
     dv01: 'Кэрри / |DV01|, б.п.: на сколько б.п. ставки могут уйти против позиции за горизонт, пока переоценка не съест кэрри. DV01 — ставочный риск прогона (без CS01 и базиса ОФЗ). ' +
       'У флоатеров знаменатель — CS01 (метка «CS»): их основной риск спредовый, ставочный DV01 мал. CS01 = 0 или нет — «—». ' +
       'Итог портфеля — по фиксам (сумма кэрри / |сумма DV01|, без флоатеров), флоатеры — отдельно: кэрри / |сумма CS01|; позиции без знаменателя (0 или нет) не входят ни в числитель, ни в знаменатель. ' +
@@ -215,17 +218,25 @@
     // без общих фильтров — итоги сервера; с фильтрами — по строкам, по тому же правилу
     const S = C.noFilter(K.filter) ? C.withServer(C.sums(R, fundOk), resp.totals, RK()) : C.sums(R, fundOk);
     const pos = R.filter(r => !r.isCash);
-    // баннер: фондирование не посчитано целиком или у части позиций с прогнозом
+    const nMissing = fundOk ? S.fundingMissing.length : 0;
+    const nUnknownNotional = nMissing - S.nFundingMissingWithNotional;
+    const missingNotional = S.missingFundingNotional == null ? 'ном. неизвестен'
+      : 'ном. ' + f.mn(S.missingFundingNotional, DIGB) + ' mm ' + K.SYM[K.repr] +
+        (nUnknownNotional > 0 ? ' · у ' + nUnknownNotional + ' поз. ном. неизвестен' : '');
+    const missing = nMissing + ' поз. · ' + missingNotional;
+    const missingEffect = S.net != null && S.nFundingMissing
+      ? 'Кэрри этих позиций с прогнозом входит в нетто без их фондирования.'
+      : 'Фондирование этих позиций не вошло в итоги.';
+    const caveat = nMissing ? '\nФондирование не посчитано у ' + missing + '. Номиналы сложены по модулю. ' + missingEffect : '';
+    const fundingTip = TIP.funding + caveat, netTip = TIP.net + caveat;
+    const fundingLabel = resp.fundingStatus === 'not_configured' ? 'не настроено' : '—';
     if (!fundOk) ban.insertAdjacentHTML('beforeend', '<div class="c17-ban"><b>' + esc(C.FUNDING_STATUS[resp.fundingStatus] || resp.fundingStatus) + '.</b> ' + (resp.fundingText && resp.fundingText !== C.FUNDING_STATUS[resp.fundingStatus] ? esc(resp.fundingText) + '. ' : '') +
-      'Нетто не показывается: без фондирования это было бы кэрри. Правила фондирования — <a href="../settings.html">Настройки</a>.</div>');
-    else if (S.fundingMissing.length) {
-      // позиции с прогнозом и без него: у любой фондирование null — нетто группы «—»
+      'Для расчёта нетто нужно фондирование. Правила фондирования — <a href="../settings.html">Настройки</a>.</div>');
+    else if (nMissing) {
       const books = [...new Set(S.fundingMissing.map(r => r.book))];
-      ban.insertAdjacentHTML('beforeend', '<div class="c17-ban"><b>Фондирование не посчитано у ' + S.fundingMissing.length + ' поз.</b>' +
-        (S.nFundingMissing && S.nNoCarryNoFunding ? ' (' + S.nFundingMissing + ' с прогнозом кэрри, ' + S.nNoCarryNoFunding + ' без)' : S.nNoCarryNoFunding ? ' без прогноза кэрри' : ' с прогнозом кэрри') +
-        ', книги ' + books.map(esc).join(', ') + ': ' +
+      ban.insertAdjacentHTML('beforeend', '<div class="c17-ban"><b>Фондирование не посчитано у ' + missing + '.</b> Книги ' + books.map(esc).join(', ') + ' · ' +
         esc([...new Set(S.fundingMissing.map(r => r.fundingNote || C.FUNDING_STATE[r.fundingState] || r.fundingState))].join('; ')) +
-        '. Нетто этих книг и итога — «—»; нетто позиций с кэрри и фондированием — ' + f.mn(S.netKnown, DIGB) + ' mm ₽.' + '</div>');
+        '. ' + missingEffect + '</div>');
     }
     body.innerHTML = '';
     const wrap = h('div', 'k-grid'); body.appendChild(wrap);
@@ -237,18 +248,24 @@
     // чтобы итог разбора сходился с плиткой
     const pseudo = r => ({ id: r.id, name: r.name, issuer: null, issuerName: r.isCash ? 'остатки ДС' : r.name, book: r.book, bookName: r.bookName, ccy: r.ccy,
       group: 'OTH', kind: r.kind, groupLabel: r.isCash ? 'Остатки ДС' : 'Прочее', kindLabel: r.kindLabel, tenor: 0, mv: null, notional: null, searchText: r.searchText });
-    const kd = (title, val, tot) => {
+    const kd = (title, val, tot, includeMissing) => {
       if (tot == null) return '<span class="mut3">—</span>';
-      const rows = R.filter(r => val(r) != null).map(r => ({ p: r.p || pseudo(r), v: val(r) }));
+      const rows = R.filter(r => includeMissing || val(r) != null).map(r => ({ p: r.p || pseudo(r), v: val(r) }));
       return (rows.length ? K.d({ title, unit: 'mm ₽', fmt: v => f.mn(v, DIG), rows }, f.mn(tot, DIGB), f.cls(tot)) : '<span class="' + f.cls(tot) + '">' + f.mn(tot, DIGB) + '</span>') + K.kpiUnit('mm ₽');
     };
+    const fundingParts = S.funding == null ? [] : [['с прогнозом кэрри', f.mn(S.fundingCovered, DIGB)],
+      ['без прогноза и остатки ДС', f.mn(S.fundingRest, DIGB), TIP.rest]];
+    const netReason = S.funding == null ? 'нет фондирования' : 'нет позиций с прогнозом';
+    const netSub = nMissing ? (S.net == null ? [[netReason, '']] : []).concat([['без фондирования', missing]])
+      : S.net == null ? netReason : 'кэрри + фондирование';
     kp.innerHTML =
       K.kpi('Кэрри', kd('Кэрри до ' + f.date(resp.horizonDate), r => r.isCash ? null : r.carry, S.carry), S.nCovered + ' поз. с прогнозом' + (S.nNotCovered ? ' · ' + S.nNotCovered + ' без' : ''), '', TIP.carry) +
       // всё фондирование группы (как итог колонки «Фондирование»): Кэрри + Фондирование = Нетто; разбивка — строками
-      K.kpi('Фондирование', !fundOk ? '<span class="mut3" title="' + esc(resp.fundingText || '') + '">не настроено</span>' : kd('Фондирование до ' + f.date(resp.horizonDate), r => r.funding, S.funding),
-        fundOk ? [['с прогнозом кэрри', S.nCovered ? f.mn(S.fundingCovered, DIGB) : '—'], ['без прогноза и остатки ДС', f.mn(S.fundingRest, DIGB), TIP.rest]].concat(S.fundingMissing.length ? [['не посчитано', S.fundingMissing.length + ' поз.']] : [])
-          : esc(C.FUNDING_STATUS[resp.fundingStatus] || ''), '', TIP.funding) +
-      K.kpi('Нетто', kd('Нетто до ' + f.date(resp.horizonDate), r => r.carry == null && r.funding == null ? null : (r.carry || 0) + (r.funding || 0), S.net), S.net == null ? (!fundOk ? 'нет фондирования' : !S.nCovered ? 'нет позиций с прогнозом' : 'известно по позициям с фондированием: ' + f.mn(S.netKnown, DIGB)) : 'кэрри + фондирование', '', TIP.net) +
+      K.kpi('Фондирование', !fundOk ? '<span class="mut3" title="' + esc(resp.fundingText || '') + '">' + fundingLabel + '</span>' : kd('Фондирование до ' + f.date(resp.horizonDate), r => r.funding, S.funding, true),
+        fundOk ? fundingParts.concat(nMissing ? [['не посчитано', missing]] : [])
+          : esc(C.FUNDING_STATUS[resp.fundingStatus] || ''), '', fundingTip) +
+      K.kpi('Нетто', kd('Нетто до ' + f.date(resp.horizonDate), r => r.carry == null && r.funding == null ? null : C.colSum.net(r), S.net),
+        netSub, '', netTip) +
       K.kpi('Кэрри / DV01', S.carryDv01 == null ? '<span class="mut3">—</span>' : f.n(S.carryDv01, 0) + K.kpiUnit('б.п.'),
         [['без флоатеров · DV01', f.dv(S.dv01) + ' <span class="u">тыс ₽/бп</span>'], ['флоатеры: Кэрри/CS01', S.carryCs01Flt == null ? '—' : f.n(S.carryCs01Flt, 0) + ' <span class="u">б.п.</span>', 'кэрри флоатеров / |CS01 флоатеров|']], '', TIP.dv01);
     wrap.appendChild(kp);
@@ -259,13 +276,13 @@
     sp.querySelector('.bd').innerHTML = '<div class="c17-sumwrap"><div class="c17-sum">' +
       line('Кэрри', S.carry, '', TIP.carry) +
       (resp.spread === 'curve' ? line('из них roll по спреду', S.spreadRoll || 0, 'sub', TIP.roll) : '<div class="sub">' + K.hint('из них roll по спреду', TIP.roll) + '</div><div class="n sub"><span class="mut3" title="спред держится: переключите «roll по спреду»">не учтён</span></div>') +
-      (fundOk ? line('Фондирование позиций с прогнозом', S.fundingCovered, '', TIP.funding) : '<div>' + K.hint('Фондирование', TIP.funding) + '</div><div class="n"><span class="mut3">не настроено</span></div>') +
-      (fundOk ? line('фондирование без прогноза кэрри', S.fundingRest, '', TIP.rest) +
-        line('позиции без прогноза', S.fundingNoCarry, 'sub') + line('остатки ДС', S.fundingCash, 'sub') : '') +
-      line('Нетто', S.net, 'tot', TIP.net) +
+      (fundOk ? line('Фондирование', S.funding, '', fundingTip) : '<div>' + K.hint('Фондирование', fundingTip) + '</div><div class="n"><span class="mut3">' + fundingLabel + '</span></div>') +
+      (S.funding != null ? line('позиции с прогнозом', S.fundingCovered, 'sub') + line('фондирование без прогноза кэрри', S.fundingRest, 'sub', TIP.rest) +
+        line('позиции без прогноза', S.fundingNoCarry, 'sub sub2') + line('остатки ДС', S.fundingCash, 'sub sub2') : '') +
+      line('Нетто', S.net, 'tot', netTip) +
       '</div><div class="side">' +
-      (S.nNotCovered ? '<div><span class="c17-link" data-a="nc">' + S.nNotCovered + ' поз. без прогноза кэрри</span> — в кэрри не входят, их фондирование — в строке «без прогноза». Причины — в колонке «Оценка».</div>' : '<div>Прогноз есть у всех позиций.</div>') +
-      (fundOk && S.fundingMissing.length ? '<div style="margin-top:4px;color:var(--warn)">' + (S.nFundingMissing ? S.nFundingMissing + ' поз. с прогнозом без фондирования: нетто — «—».' : '') + (S.nNoCarryNoFunding ? ' ' + S.nNoCarryNoFunding + ' поз. без прогноза без фондирования: фондирование без прогноза и нетто — «—».' : '') + '</div>' : '') +
+      (S.nNotCovered ? '<div><span class="c17-link" data-a="nc">' + S.nNotCovered + ' поз. без прогноза кэрри</span>. Причины — в колонке «Оценка».</div>' : '<div>Прогноз есть у всех позиций.</div>') +
+      (nMissing ? '<div style="margin-top:4px;color:var(--warn)">Фондирование не посчитано у ' + missing + '. ' + missingEffect + '</div>' : '') +
       '<div style="margin-top:4px">Прогон ' + (server ? '#' + esc(resp.runId) : 'демо') + ' на ' + f.date(resp.asOf) + ' → горизонт ' + f.date(resp.horizonDate) + ' (' + resp.days + ' дн.). Суммы — в ' + K.repr + ', пересчёт из рублей по курсу прогона.</div>' +
       '</div></div>';
     const ncl = sp.querySelector('[data-a=nc]');
@@ -297,8 +314,7 @@
           money('funding', 'fwdFunding', 'Фондирование', r => r.funding, { title: TIP.funding, tip: true, sum: C.colSum.funding,
             fmt: (v, r) => v != null ? '<span title="' + esc([r.fundingRate, C.FUNDING_SOURCE[r.fundingSource], r.fundingNote].filter(Boolean).join(' · ')) + '">' + K.nfNum('fwdFunding', v) + '</span>'
               : '<span class="mut3" title="' + esc(r.fundingNote || '') + '">' + (r.fundingState === 'not_configured' ? 'не настроено' : r.fundingState === 'problem' ? '— ⚠' : '—') + '</span>' }),
-          // нетто группы: «—», если у позиции с прогнозом нет фондирования (NaN → «—»); иначе кэрри + всё фондирование
-          money('net', 'fwdNet', 'Нетто', r => r.net, { title: TIP.net, tip: true, sum: C.colSum.net }),
+          money('net', 'fwdNet', 'Нетто', r => r.net, { title: TIP.net, tip: true, sum: C.colSum.net, nullable: [r => r.carry, r => r.funding] }),
           { key: 'cdv', label: 'Кэрри/DV01', num: true, nf: K.NF.carryDv, val: r => r.carryDv01, csvFmt: v => bp(v),
             fmt: (v, r) => bp(v) + (r.floater && r.covered ? ' <span class="k-tag" title="флоатер: кэрри / |CS01|">CS</span>' : ''), cls: v => v == null ? '' : f.cls(v), unit: 'б.п.', title: TIP.dv01, tip: true },
           { key: 'den', label: 'Знаменатель', val: r => r.covered ? r.denom : null, filter: true, fmt: v => v ? '<span class="mut">' + v + '</span>' : '<span class="mut3">—</span>', title: 'Знаменатель «Кэрри/DV01»: DV01 ставок, у флоатеров — CS01' },

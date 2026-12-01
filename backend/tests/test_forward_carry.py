@@ -246,14 +246,10 @@ def test_forward_funding_flat_and_steps(store_url, ctx, tmp_path):
     assert t["fundingBookLevel"] == pytest.approx(sum(cash.values()))
     assert t["netKnown"] == pytest.approx(math.fsum(p["net"] for p in covered))
     for g in [t, *(v for k in ("byBook", "byEntity", "byCcy", "byKind") for v in flat[k].values())]:
-        # TDM#287: the identity of every group, the null parts 0
-        if g["nNoCarryNoFunding"]:  # strict B1: an unknown funding of a position without a forecast
-            assert g["fundingNoCarry"] is None and g["fundingTotal"] is None and g["net"] is None
-            continue
-        parts = (g["funding"] or 0.0) + (g["fundingNoCarry"] or 0.0) + g["fundingBookLevel"]
+        parts = g["funding"] + g["fundingNoCarry"] + g["fundingBookLevel"]
         assert g["fundingTotal"] == pytest.approx(parts)
         if g["net"] is not None:
-            assert g["net"] == pytest.approx(g["carry"] + parts) and g["nCoveredNoFunding"] == 0
+            assert g["net"] == pytest.approx(g["carry"] + parts)
         else:
             assert g["carry"] is None  # every covered position is funded here: only a group without a forecast
     assert t["net"] is not None and t["dv01"] == pytest.approx(math.fsum(p["dv01"] or 0.0 for p in flat["positions"]))
@@ -262,6 +258,7 @@ def test_forward_funding_flat_and_steps(store_url, ctx, tmp_path):
         fact = con.execute("SELECT fact FROM run_position WHERE run_id = %s AND position_id = 'T1|26238'",
                            (rid,)).fetchone()[0]
     assert ofz["dv01"] == fact["dv01"] and ofz["cs01"] == fact["ofz_spr01"] != 0 and ofz["fxRate"] == 1.0
+    assert ofz["notionalRub"] == fact["notional_rub"]
     assert ofz["inCcy"] == pytest.approx({k: ofz[k] for k in ("carry", "coupon", "pull", "rolldown", "funding", "net")}
                                          | {"spreadRoll": None})
     usd = pf["D1|USD"]
@@ -280,6 +277,8 @@ def test_no_funding_rule_anywhere_is_not_configured_and_null(store_url, ctx, tmp
     assert all(p["funding"] is None and p["net"] is None and p["fundingState"] == "not_configured"
                and p["fundingSource"] == "none" for p in out["positions"])
     assert out["totals"]["funding"] is None and out["totals"]["net"] is None and out["totals"]["carry"] is not None
+    assert out["totals"]["fundingNoCarry"] is None and out["totals"]["fundingTotal"] is None
+    assert out["totals"]["missingFundingNotionalRub"] is None and out["totals"]["nFundingMissingWithNotional"] == 0
     assert out["fundingBookLevel"] == [] and all(g["funding"] is None for g in out["byBook"].values())
     with store.connect(store_url) as con:
         year = _carry(con, rid, "1Y")  # the key-rate floater matures on 2027-10-14, before the horizon
@@ -347,6 +346,8 @@ def test_route_shape_cache_and_errors(store_url, ctx, tmp_path, monkeypatch):
                                                                        for m in j["meetings"])
     p = j["positions"][0]
     assert {"carry", "coupon", "pull", "rolldown", "funding", "net", "fundingState", "fundingSource", "code"} <= set(p)
+    assert p["notionalRub"] is not None
+    assert j["totals"]["missingFundingNotionalRub"] is None and j["totals"]["nFundingMissingWithNotional"] == 0
     assert set(j["byCcy"]) >= {"RUB"} and set(j["byKind"]) and j["byEntity"]
     tag = r.headers["etag"]
     assert c.get(f"/api/v1/concepts/carry?run={rid}&horizon=3M&ks=steps&steps=25,-50",
@@ -430,47 +431,83 @@ def test_spread_modes_on_a_stored_run(store_url, ctx, tmp_path):
 
 
 def test_group_net_with_partial_funding_and_amounts_in_ccy():
-    """Rule B1 (TDM#287): a group whose covered position has no funding has no net, netKnown sums the positions with
-    both; a position's amounts in its currency at the run's rate (mv_rub / mv)."""
+    """Missing funding does not erase carry. Long and short notionals count by magnitude."""
     run = {"run_id": 1, "business_date": DATE}
     usd = {"ccy": "USD", "mv": 1000.0, "mv_rub": 90000.0, "dv01": -5.0, "cs01": -2.0}
     rub = {"ccy": "RUB", "mv": 5000.0, "mv_rub": 5000.0, "dv01": -1.0, "cs01": 0.0, "ofz_spr01": -0.5}
     cs = [carry.PositionCarry("a", "B", "X", "exact", usd, carry=900.0, coupon=800.0, pull=100.0, rolldown=0.0),
-          carry.PositionCarry("b", "B", "Y", "exact", rub, carry=50.0, coupon=40.0, pull=5.0, rolldown=5.0),
-          carry.PositionCarry("c", "C", "Z", "exact", rub, carry=30.0, coupon=30.0, pull=0.0, rolldown=0.0)]
+          carry.PositionCarry("b", "B", "Y", "exact", dict(rub, notional_rub=6_000.0), carry=50.0),
+          carry.PositionCarry("c", "B", "Z", "exact", {"ccy": "RUB", "notional_rub": -4_000.0}, carry=-20.0),
+          carry.PositionCarry("d", "C", "W", "exact", rub, carry=30.0)]
     funding = carry.ForwardFunding("computed", "", {
         "a": {"state": "funded", "amount": -450.0, "amountCcy": -5.0, "source": "adapter"},
         "b": {"state": "problem", "amount": None, "source": "none", "reason": "no rule"},
-        "c": {"state": "funded", "amount": -10.0, "amountCcy": -10.0, "source": "adapter"}})
+        "d": {"state": "funded", "amount": -10.0, "amountCcy": -10.0, "source": "adapter"}})
     out = carry.assemble(run, H1M, "flat", [], cs, funding, {"B": "E", "C": "E"}, lambda f: None, [], [])
     b = out["byBook"]["B"]
-    assert b["net"] is None and b["nCoveredNoFunding"] == 1 and b["netKnown"] == pytest.approx(900.0 - 450.0)
-    assert out["byBook"]["C"]["net"] == pytest.approx(20.0) and out["totals"]["net"] is None
+    for g, total, net in ((b, -450.0, 480.0), (out["totals"], -460.0, 500.0)):
+        assert g["fundingNoCarry"] == 0.0 and g["fundingTotal"] == total and g["net"] == net
+        assert g["nFundingMissing"] == g["nCoveredNoFunding"] == g["nFundingMissingWithNotional"] == 2
+        assert g["nNoCarryNoFunding"] == 0 and g["missingFundingNotionalRub"] == 10_000.0
+    assert b["netKnown"] == 450.0 and out["byBook"]["C"]["net"] == 20.0
     assert out["totals"]["netKnown"] == pytest.approx(450.0 + 20.0)
     assert b["dv01"] == -6.0 and b["cs01"] == -2.5  # the OFZ spread risk where cs01 is 0
     a = out["positions"][0]
+    assert out["positions"][2]["notionalRub"] == -4_000.0 and out["positions"][2]["net"] is None
     assert a["fxRate"] == 90.0 and a["inCcy"] == pytest.approx({"carry": 10.0, "coupon": 800 / 90, "pull": 100 / 90,
                                                                "rolldown": 0.0, "spreadRoll": None,
                                                                "funding": -5.0, "net": 5.0})
 
 
-def test_group_net_is_null_when_a_position_without_carry_has_no_funding():
-    """Rule B1 applied strictly (coordinator, 26.10, #297): a position without a carry forecast whose funding is unknown
-    makes its group's fundingNoCarry, fundingTotal and net null (``nNoCarryNoFunding`` counts them); netKnown still
-    sums the positions with both; a position not funded by the rules (amount 0) is no unknown."""
+def test_group_net_with_missing_funding_on_positions_without_carry():
+    """Sum known funding from positions and cash. Count missing funding even when notional is unknown."""
     run = {"run_id": 1, "business_date": DATE}
     rub = {"ccy": "RUB", "mv": 1000.0, "mv_rub": 1000.0, "dv01": -1.0, "cs01": -1.0}
     cs = [carry.PositionCarry("a", "B", "X", "exact", rub, carry=100.0, coupon=100.0, pull=0.0, rolldown=0.0),
-          carry.PositionCarry("b", "B", "Y", "market_value", rub, code="market_value"),
-          carry.PositionCarry("c", "C", "Z", "market_value", rub, code="market_value")]
+          carry.PositionCarry("b", "B", "Y", "market_value", dict(rub, notional_rub=-1_200.0)),
+          carry.PositionCarry("c", "C", "Z", "market_value", rub),
+          carry.PositionCarry("d", "B", "W", "market_value", rub),
+          carry.PositionCarry("e", "U", None, None, {"notional_rub": float("nan")})]
     funding = carry.ForwardFunding("computed", "", {
         "a": {"state": "funded", "amount": -40.0, "amountCcy": -40.0, "source": "adapter"},
         "b": {"state": "problem", "amount": None, "source": "none", "reason": "no rule"},
-        "c": {"state": "not_funded", "amount": 0.0, "amountCcy": 0.0, "source": "none", "reason": "not on MV"}})
+        "c": {"state": "not_funded", "amount": 0.0},
+        "d": {"state": "funded", "amount": -15.0}},
+        book_level=[{"book": "B", "entity": "E", "ccy": "RUB", "amount": 5.0}])
     out = carry.assemble(run, H1M, "flat", [], cs, funding, {"B": "E", "C": "E"}, lambda f: None, [], [])
     b, c = out["byBook"]["B"], out["byBook"]["C"]
     assert b["nNoCarryNoFunding"] == 1 and b["nCoveredNoFunding"] == 0
-    assert b["fundingNoCarry"] is None and b["fundingTotal"] is None and b["net"] is None
+    assert b["fundingNoCarry"] == -15.0 and b["fundingTotal"] == -50.0 and b["net"] == 50.0
+    assert b["missingFundingNotionalRub"] == 1_200.0 and b["nFundingMissingWithNotional"] == 1
     assert b["funding"] == pytest.approx(-40.0) and b["netKnown"] == pytest.approx(60.0)
     assert c["nNoCarryNoFunding"] == 0 and c["fundingNoCarry"] == 0.0 and c["net"] is None  # nothing covered
-    assert out["totals"]["net"] is None and out["totals"]["nNoCarryNoFunding"] == 1
+    assert out["totals"]["net"] == 50.0 and out["totals"]["nNoCarryNoFunding"] == 2
+    assert out["totals"]["missingFundingNotionalRub"] == 1_200.0
+    assert out["totals"]["nFundingMissingWithNotional"] == 1
+    assert out["positions"][-1]["notionalRub"] is None
+    u = out["byBook"]["U"]
+    assert u["fundingTotal"] is None and u["net"] is None and u["missingFundingNotionalRub"] is None
+
+
+@pytest.mark.parametrize(("position_amount", "cash_amount", "expected"), [
+    (None, None, None),
+    (0.0, None, 0.0),
+    (None, 0.0, 0.0),
+    (None, -5.0, -5.0),
+])
+def test_group_and_portfolio_net_require_funding_when_positions_are_missing_it(position_amount, cash_amount, expected):
+    run = {"run_id": 1, "business_date": DATE}
+    positions = [
+        carry.PositionCarry("a", "B", "X", "exact", {"ccy": "RUB", "notional_rub": -1_000.0}, carry=120.0),
+        carry.PositionCarry("b", "B", "Y", "market_value", {"ccy": "RUB"}),
+    ]
+    lines = [] if cash_amount is None else [{"book": "B", "entity": "E", "ccy": "RUB", "amount": cash_amount}]
+    per_position = {} if position_amount is None else {"b": {"state": "not_funded", "amount": position_amount}}
+    funding = carry.ForwardFunding("computed", "", per_position, lines)
+    out = carry.assemble(run, H1M, "flat", [], positions, funding, {"B": "E"}, lambda f: None, [], [])
+    for group in (out["byBook"]["B"], out["totals"]):
+        assert group["carry"] == 120.0 and group["nCoveredNoFunding"] == 1
+        assert group["fundingTotal"] == expected
+        assert group["net"] == (None if expected is None else 120.0 + expected)
+        assert group["missingFundingNotionalRub"] == 1_000.0
+        assert group["netKnown"] is None

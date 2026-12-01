@@ -4904,6 +4904,18 @@
             "title": "Cs01",
             "description": "The run row's spread risk, RUB per bp: its CS01 (credit), else its OFZ spread risk (ofz_spr01); for a floater the spread is its DM's"
           },
+          "notionalRub": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notionalrub",
+            "description": "The run row's signed notional in RUB, null when unknown"
+          },
           "fxRate": {
             "anyOf": [
               {
@@ -5175,7 +5187,7 @@
               }
             ],
             "title": "Funding",
-            "description": "Funding of the covered positions (those with a carry forecast)"
+            "description": "Known funding of positions with a carry forecast; null while funding is not computed for the run"
           },
           "fundingNoCarry": {
             "anyOf": [
@@ -5187,7 +5199,7 @@
               }
             ],
             "title": "Fundingnocarry",
-            "description": "Funding of the positions without a carry forecast; null when one of them has an unknown funding (nNoCarryNoFunding)"
+            "description": "Known funding of positions without a carry forecast; null while funding is not computed for the run"
           },
           "fundingBookLevel": {
             "anyOf": [
@@ -5211,7 +5223,7 @@
               }
             ],
             "title": "Fundingtotal",
-            "description": "funding + fundingNoCarry + fundingBookLevel; null while the funding is not computed or fundingNoCarry is null"
+            "description": "funding + fundingNoCarry + fundingBookLevel. Null when funding is unavailable for the run or all positions are missing funding and there are no cash funding lines"
           },
           "net": {
             "anyOf": [
@@ -5223,7 +5235,7 @@
               }
             ],
             "title": "Net",
-            "description": "carry + fundingTotal; null (rule B1) while the funding is not computed, nothing is covered, or any position's funding is unknown (nCoveredNoFunding, nNoCarryNoFunding)"
+            "description": "carry + fundingTotal; null when either is null"
           },
           "netKnown": {
             "anyOf": [
@@ -5235,7 +5247,19 @@
               }
             ],
             "title": "Netknown",
-            "description": "Sum of carry + funding of the positions that have both: the net of what is known when net is null"
+            "description": "Sum of carry + funding of the positions that have both"
+          },
+          "missingFundingNotionalRub": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missingfundingnotionalrub",
+            "description": "Sum of absolute known RUB notionals of positions with missing funding in a computed run; null when none of those notionals is known"
           },
           "nPositions": {
             "type": "integer",
@@ -5260,13 +5284,19 @@
           "nCoveredNoFunding": {
             "type": "integer",
             "title": "Ncoverednofunding",
-            "description": "Covered positions whose funding is unknown (net is then null)",
+            "description": "Covered positions whose funding is unknown",
             "default": 0
           },
           "nNoCarryNoFunding": {
             "type": "integer",
             "title": "Nnocarrynofunding",
-            "description": "Positions without a carry forecast whose funding is unknown: then fundingNoCarry, fundingTotal and net are null (rule B1 applied strictly)",
+            "description": "Positions without a carry forecast whose funding is unknown in a computed run",
+            "default": 0
+          },
+          "nFundingMissingWithNotional": {
+            "type": "integer",
+            "title": "Nfundingmissingwithnotional",
+            "description": "Positions with missing funding and a known notional in a computed run",
             "default": 0
           }
         },

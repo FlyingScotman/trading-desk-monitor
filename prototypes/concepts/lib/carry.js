@@ -6,15 +6,14 @@
  *  - по позиции carry (полное изменение стоимости при кривых, перенесённых в горизонт: купоны + изменение грязной
  *    цены; при spread=curve в него входит spreadRoll), funding (за период, null — не посчитано), net = carry + funding;
  *    без прогноза — carry null и code (причина);
- *  - у позиции ещё dv01, cs01 (₽ за б.п.), fxRate и inCcy (суммы в валюте позиции), #297;
+ *  - у позиции ещё dv01, cs01 (₽ за б.п.), notionalRub, fxRate и inCcy (суммы в валюте позиции);
  *  - totals / byBook / ...: funding — только позиций с прогнозом, fundingNoCarry — позиций без прогноза,
- *    fundingBookLevel — строк без позиции (остатки ДС), fundingTotal — их сумма; net = carry + fundingTotal. Правило B1,
- *    строгое: net null, если фондирование не посчитано, нет позиций с прогнозом или у любой позиции фондирование null
- *    (nCoveredNoFunding — с прогнозом; nNoCarryNoFunding — без прогноза, тогда и fundingNoCarry, fundingTotal null);
- *    позиция not_funded — 0, а не null. netKnown — нетто позиций, у которых есть и кэрри, и фондирование.
+ *    fundingBookLevel — строк без позиции (остатки ДС), fundingTotal — сумма известных сумм; net = carry + fundingTotal.
+ *    Итог фондирования пуст, если оно недоступно для прогона или у всех позиций пропуски и нет строк остатков ДС.
+ *    Нетто также требует прогноза кэрри. Пропуски учитываются отдельно, с числом позиций и суммой модулей номиналов.
  * На экране «Кэрри», «Фондирование», «Нетто» (решение владельца 26.10). Сумма складывается на глазах: Кэрри
  * (позиции с прогнозом) + Фондирование тех же позиций + «фондирование без прогноза кэрри» (позиции без прогноза
- * и остатки ДС) = Нетто. Фондирование null не подменяется нулём.
+ * и остатки ДС) = Нетто. Пропуски фондирования у отдельных позиций видны в строках и в оговорке к итогу.
  * Итоги считаются здесь по строкам по тому же правилу, что у сервера: экран режет позиции общими фильтрами
  * (юрлицо, деск, книга, валюта). Без фильтров страница берёт итоги сервера (C.withServer); они совпадают (тест).
  */
@@ -99,7 +98,7 @@
     return (resp.positions || []).map(x => {
       const p = P[x.positionId] || null, b = B[x.bookId] || {};
       const own = opts.repr && x.inCcy && x.ccy === opts.repr;  // в своей валюте: inCcy как есть
-      const pick = key => own ? (x.inCcy[key] == null || !isFinite(x.inCcy[key]) ? null : x.inCcy[key]) : m(x[key]);
+      const pick = key => own && x[key] != null && Number.isFinite(x.inCcy[key]) ? x.inCcy[key] : m(x[key]);
       const carry = pick('carry'), funding = ok ? pick('funding') : null;
       const dv01 = m(x.dv01), cs01 = m(x.cs01);
       const floater = p ? C.isFloater(p) : C.FLOAT_KINDS.includes(x.kind);
@@ -108,6 +107,7 @@
         book: x.bookId, bookName: p ? p.bookName : (b.name || x.bookId), entity: x.entity || (p && p.entity) || b.entity || '—',
         desk: (p && p.desk) || b.desk || '—', ccy: x.ccy || (p && p.ccy) || '—', kind: x.kind || '—', kindLabel: x.kind ? KL(x.kind) : (p && p.kindLabel) || '—',
         quality: x.quality, covered: carry != null, carry, funding,
+        notionalRub: x.notionalRub ?? null, notionalInRepr: m(x.notionalRub),
         net: carry == null || funding == null ? null : carry + funding,
         fundingState: ok ? x.fundingState : (resp.fundingStatus === 'not_configured' ? 'not_configured' : x.fundingState),
         fundingSource: x.fundingSource, fundingRate: x.fundingRate || null, fundingRuleId: x.fundingRuleId || null, fundingNote: x.fundingNote || null,
@@ -152,10 +152,11 @@
   // итоги группы по строкам C.rows и C.cashRows; fundingOk — fundingStatus === 'computed'. Кэрри — позиции
   // с прогнозом; фондирование — их же (fundingCovered); fundingRest — «фондирование без прогноза кэрри»: позиции
   // без прогноза (fundingNoCarry) и остатки ДС (fundingCash); net = carry + fundingCovered + fundingRest (= carry +
-  // funding сервера), null, если у позиции с прогнозом фондирования нет или оно не посчитано вовсе
+  // funding сервера). Пропуски фондирования исключаются из суммы и учитываются отдельно.
   C.sums = function (rows, fundingOk) {
     const s = { n: 0, nCovered: 0, nNotCovered: 0, nFundingMissing: 0, nNoCarryNoFunding: 0, carry: 0, fundingCovered: 0, fundingNoCarry: 0, fundingCash: 0,
-      spreadRoll: null, dv01: 0, carryFix: 0, nFix: 0, cs01Flt: 0, carryFlt: 0, nFlt: 0, netKnown: 0, notCovered: [], fundingMissing: [], nCash: 0 };
+      spreadRoll: null, dv01: 0, carryFix: 0, nFix: 0, cs01Flt: 0, carryFlt: 0, nFlt: 0, netKnown: null, notCovered: [], fundingMissing: [], nCash: 0,
+      missingFundingNotional: null, nFundingMissingWithNotional: 0 };
     rows.forEach(r => {
       if (r.isCash) { s.nCash++; if (r.funding != null) s.fundingCash += r.funding; return; }
       s.n++;
@@ -168,10 +169,19 @@
           if (r.floater) { s.nFlt++; s.carryFlt += r.carry; s.cs01Flt += den; } else { s.nFix++; s.carryFix += r.carry; s.dv01 += den; }
         }
         if (r.spreadRoll != null) s.spreadRoll = (s.spreadRoll || 0) + r.spreadRoll;
-        if (r.funding != null) { s.fundingCovered += r.funding; s.netKnown += r.carry + r.funding; } else { s.nFundingMissing++; s.fundingMissing.push(r); }
+        if (r.funding != null) { s.fundingCovered += r.funding; s.netKnown = (s.netKnown ?? 0) + (r.carry + r.funding); }
       } else {
         s.nNotCovered++; s.notCovered.push(r);
-        if (r.funding != null) s.fundingNoCarry += r.funding; else { s.nNoCarryNoFunding++; s.fundingMissing.push(r); }
+        if (r.funding != null) s.fundingNoCarry += r.funding;
+      }
+      if (r.funding == null) {
+        s.fundingMissing.push(r);
+        if (r.covered) s.nFundingMissing++;
+        else if (fundingOk) s.nNoCarryNoFunding++;
+        if (fundingOk && Number.isFinite(r.notionalInRepr)) {
+          s.missingFundingNotional = (s.missingFundingNotional || 0) + Math.abs(r.notionalInRepr);
+          s.nFundingMissingWithNotional++;
+        }
       }
     });
     s.fundingOk = !!fundingOk;
@@ -179,14 +189,11 @@
     if (!fundingOk) {
       ['fundingCovered', 'fundingNoCarry', 'fundingCash', 'fundingRest', 'funding', 'net', 'netKnown'].forEach(k => { s[k] = null; });
     } else {
-      s.fundingRest = s.fundingNoCarry + s.fundingCash;  // «фондирование без прогноза кэрри»
-      s.funding = s.fundingCovered + s.fundingRest;
-      // нетто — правило B1, строгое (решение по #286): «—», если в группе нет позиций с прогнозом или у любой её
-      // позиции фондирования нет; у позиции без прогноза null — и «фондирование без прогноза кэрри» группы «—»
-      C.strictNoCarry(s);
-      s.net = s.nFundingMissing || s.nNoCarryNoFunding || !s.nCovered ? null : s.carry + s.funding;
+      const allMissing = s.fundingMissing.length > 0 && rows.every(r => r.funding == null);
+      s.fundingRest = allMissing ? null : s.fundingNoCarry + s.fundingCash;
+      s.funding = allMissing ? null : s.fundingCovered + s.fundingRest;
+      s.net = s.carry == null || s.funding == null ? null : s.carry + s.funding;
     }
-    if (!s.nCovered && s.netKnown === 0) s.netKnown = null;
     s.carryDv01 = C.perDv01(s.carryFix, s.nFix ? s.dv01 : null);
     s.carryCs01Flt = C.perDv01(s.carryFlt, s.nFlt ? s.cs01Flt : null);
     return s;
@@ -194,35 +201,25 @@
 
   // итоги группы с сервера (без клиентских фильтров): суммы — значения сервера в валюте показа;
   // кэрри/DV01 и списки для баннера остаются клиентскими (сервер суммирует DV01 всех позиций, включая флоатеры)
-  // позиция без прогноза с фондированием null: fundingNoCarry, «без прогноза кэрри», всё фондирование и нетто — null.
-  // (счётчик nNoCarryNoFunding — как у сервера; с фильтрами считается по строкам)
-  C.strictNoCarry = s => {
-    if (s.nNoCarryNoFunding) { s.fundingNoCarry = null; s.fundingRest = null; s.funding = null; s.net = null; }
-    return s;
-  };
-  // позиций без прогноза нет: сумма по пустому множеству — 0, не «—» (сервер тогда отдаёт fundingNoCarry null);
-  // «—» — только когда такие позиции есть и у них фондирование null (strictNoCarry)
-  C.emptyNoCarry = s => {
-    if (s.fundingOk && s.fundingNoCarry == null && !s.nNoCarryNoFunding && s.funding != null) s.fundingNoCarry = 0;
-    return s;
-  };
   C.withServer = function (s, g, k) {
     if (!g) return s;
     const m = v => v == null ? null : v * (k == null ? 1 : k);
-    return Object.assign(s, { carry: m(g.carry), spreadRoll: m(g.spreadRoll), fundingCovered: m(g.funding), fundingNoCarry: m(g.fundingNoCarry),
-      fundingCash: m(g.fundingBookLevel), fundingRest: g.fundingTotal == null ? null : m((g.fundingNoCarry || 0) + (g.fundingBookLevel || 0)),
-      funding: m(g.fundingTotal), net: m(g.net), netKnown: m(g.netKnown), nCovered: g.nCovered, nNotCovered: g.nNotCovered, nFundingMissing: g.nCoveredNoFunding,
-      nNoCarryNoFunding: g.nNoCarryNoFunding == null ? s.nNoCarryNoFunding : g.nNoCarryNoFunding, server: true }) && C.strictNoCarry(C.emptyNoCarry(s));
+    Object.assign(s, { carry: m(g.carry), spreadRoll: m(g.spreadRoll), nCovered: g.nCovered, nNotCovered: g.nNotCovered,
+      nFundingMissing: g.nCoveredNoFunding, nNoCarryNoFunding: g.nNoCarryNoFunding ?? s.nNoCarryNoFunding, server: true });
+    if (s.fundingOk) Object.assign(s, {
+      fundingCovered: m(g.funding ?? 0), fundingNoCarry: m(g.fundingNoCarry ?? 0), fundingCash: m(g.fundingBookLevel ?? 0),
+      fundingRest: g.fundingTotal == null ? null : m((g.fundingNoCarry ?? 0) + (g.fundingBookLevel ?? 0)),
+      funding: m(g.fundingTotal),
+      net: m(g.net), netKnown: m(g.netKnown),
+      missingFundingNotional: m(g.missingFundingNotionalRub), nFundingMissingWithNotional: g.nFundingMissingWithNotional ?? 0,
+    });
+    return s;
   };
 
-  // слагаемые итогов колонок таблицы (K.table: NaN → «—»), по тому же правилу, что C.sums и сервер:
-  //  - «Фондирование» = fundingTotal: «—» только если у позиции без прогноза фондирование null (nNoCarryNoFunding);
-  //    позиция с прогнозом без фондирования в fundingTotal не входит (у сервера funding — сумма известных);
-  //  - «Нетто»: «—», если фондирование null у любой позиции (B1 строгое); группа без позиций с прогнозом — «—»
-  //    (её строки все без нетто: nullable)
+  // Слагаемые итогов таблицы. Доступность итогов задаётся отдельно через nullable в настройках колонок.
   C.colSum = {
-    funding: r => !r.isCash && !r.covered && r.funding == null ? NaN : r.funding || 0,
-    net: r => !r.isCash && r.funding == null ? NaN : (r.carry || 0) + (r.funding || 0),
+    funding: r => r.funding || 0,
+    net: r => (r.carry || 0) + (r.funding || 0),
   };
   // общие фильтры шапки не заданы (K.filter): итоги — с сервера
   C.noFilter = f => !f || (!f.entity && !f.desk && !(f.books && f.books.length) && !f.ccy && !(f.portsOff && f.portsOff.length));

@@ -11,7 +11,7 @@
 // - #352: подписи категорий горизонтальных баров различимы (разные категории — разные подписи, и в разборе по
 //   позициям — MV, PnL, DV01 — на 390), buy / sell / pay в сокращённой подписи остаются; при 1600 у подписей «Топ
 //   вклада» C06 сокращено не больше пояснения в скобках;
-// - #347: на C17 в демо итог «Нетто» таблицы позиций — «—» (у позиций с прогнозом нет фондирования, B1);
+// - #347: на C17 в демо частичное фондирование учитывается в итогах, рядом видны число и номинал пропусков;
 // - #349: на C09 подпись отрицательного столбца базиса — ниже его нижнего края и не ниже области столбцов,
 //   положительного — выше верхнего.
 // Ширины подписей зависят от шрифта: в CI шрифт закреплён (Inter, tests/js/fixtures/fonts.conf), проверки не
@@ -297,18 +297,81 @@ for (const [w, h] of SIZES) for (const theme of ['dark', 'light']) for (const re
       noOverlap(await texts(pg, '#curves'), 'C09 базис');
       await shot('c09');
 
-      // C17 (#347, B1): в демо у позиций с прогнозом нет фондирования — итог «Нетто» в таблице «—», а не число
-      await open('c17-forward-carry.html', () => window.KIT && document.querySelector('table.k-tbl tfoot'));
-      const foot = await pg.evaluate(() => {
+      // C17: отдельные строки без фондирования, итог и группы показывают известные суммы.
+      await open('c17-forward-carry.html', () => window.KIT && document.querySelector('table.k-tbl tfoot'), { 'c17-state': JSON.stringify({ dim: 'book' }) });
+      const { foot, group, withoutCarry, warning, caveats, tips, breakdownIndent } = await pg.evaluate(() => {
         const t = [...document.querySelectorAll('table.k-tbl')].find(x => x.tFoot && [...x.tHead.rows[0].cells].some(c => c.textContent.trim().startsWith('Нетто')));
-        if (!t) return null;
-        const hc = [...t.tHead.rows[0].cells], fc = [...t.tFoot.rows[0].cells];
-        const at = name => { const i = hc.findIndex(c => c.textContent.trim().startsWith(name)); return i >= 0 && fc[i] ? fc[i].textContent.trim() : null; };
-        return { net: at('Нетто'), funding: at('Фондирование'), carry: at('Кэрри'), n: hc.length === fc.length };
+        const col = key => t.tHead.querySelector('th[data-k="' + key + '"]').cellIndex;
+        const at = (tr, key) => tr.cells[col(key)].textContent.trim();
+        const group = t.querySelector('tr[data-g="/IC-BND"]');
+        const demo = MOCK.forwardCarryDemo({});
+        const currency = KIT.repr, k = MOCK.toRepr.RUB;
+        const warning = demo.totals.nFundingMissing + ' поз. · ном. ' +
+          KIT.f.mn(demo.totals.missingFundingNotionalRub * k, currency === 'RUB' ? 1 : 2) + ' mm ' + KIT.SYM[currency];
+        const tiles = [...document.querySelectorAll('.k-kpis .k-kpi')].slice(1, 3);
+        const foot = t.tFoot.rows[0];
+        return {
+          warning, foot: ['carry', 'funding', 'net'].map(key => at(foot, key)),
+          group: ['funding', 'net'].map(key => at(group, key)),
+          withoutCarry: at(t.querySelector('tr[data-g="/RATES"]'), 'net'),
+          caveats: [document.querySelector('#ban').innerText, document.querySelector('.c17-sumwrap .side').innerText,
+            ...tiles.map(tile => tile.querySelector('.s').innerText)],
+          tips: tiles.map(tile => tile.querySelector('.k-hint').title),
+          breakdownIndent: Object.fromEntries([...document.querySelectorAll('.c17-sum .sub:not(.n)')]
+            .map(r => [r.textContent, parseFloat(getComputedStyle(r).paddingLeft)])),
+        };
       });
-      assert.ok(foot && foot.n, 'C17: таблица позиций с итогом ' + JSON.stringify(foot));
-      assert.strictEqual(foot.net, '—', 'C17: итог «Нетто» ' + JSON.stringify(foot));
-      assert.ok(/\d/.test(foot.funding) && /\d/.test(foot.carry), 'C17: итоги «Кэрри» и «Фондирование» — числа ' + JSON.stringify(foot));
+      assert.ok(foot.every(v => /\d/.test(v)), 'C17: числа в итогах колонки ' + JSON.stringify(foot));
+      assert.deepStrictEqual(group, ['—', '—'], 'C17: прочерки в группе без единой посчитанной строки фондирования');
+      assert.strictEqual(withoutCarry, '—');
+      [...caveats, ...tips].forEach(text => assert.ok(text.includes(warning), text));
+      const carryWarning = 'Кэрри этих позиций с прогнозом входит в нетто без их фондирования.';
+      [caveats[0], caveats[1], ...tips].forEach(text => assert.ok(text.includes(carryWarning), text));
+      const parentIndent = breakdownIndent['фондирование без прогноза кэрри'];
+      assert.ok(breakdownIndent['позиции без прогноза'] > parentIndent && breakdownIndent['остатки ДС'] > parentIndent);
+      for (const label of ['Фондирование', 'Нетто']) {
+        await pg.locator('.k-kpi', { has: pg.locator('.l').getByText(label, { exact: true }) }).locator('.v [data-dr]').click();
+        await pg.waitForSelector('.k-drawer');
+        await pg.keyboard.press('Escape');
+      }
+      if (w === 1024 && repr === 'RUB' && theme === 'dark') {
+        const netTile = pg.locator('.k-kpi', { has: pg.locator('.l').getByText('Нетто', { exact: true }) });
+        await pg.evaluate(() => KIT.setFilter({ books: ['IC-BND'] }));
+        assert.strictEqual(await netTile.locator('.v').innerText(), '—');
+        assert.strictEqual((await netTile.locator('.s tr').first().innerText()).trim(), 'нет фондирования');
+        assert.ok((await netTile.locator('.s tr').last().innerText()).includes(warning));
+        assert.ok(!(await pg.locator('#ban').innerText()).includes(carryWarning));
+
+        await pg.evaluate(() => KIT.setFilter({ entity: 'IC', books: null }));
+        await pg.locator('.dim').getByRole('button', { name: 'юрлицо', exact: true }).click();
+        const partial = await pg.locator('tr[data-g="/IC"]').evaluate(tr => {
+          const head = tr.closest('table').tHead;
+          return ['funding', 'net'].map(key => tr.cells[head.querySelector('th[data-k="' + key + '"]').cellIndex].textContent);
+        });
+        assert.ok(partial.every(value => /\d/.test(value)), 'C17: числа в группе с частичным фондированием');
+        assert.strictEqual(await netTile.locator('.v [data-dr]').count(), 1);
+        const banner = await pg.locator('#ban').innerText();
+        assert.ok(banner.includes(warning) && banner.includes(carryWarning), banner);
+
+        await pg.evaluate(() => KIT.setFilter({ entity: null, books: ['RATES'] }));
+        assert.strictEqual(await netTile.locator('.v').innerText(), '—');
+        assert.strictEqual(await netTile.locator('.s').innerText(), 'нет позиций с прогнозом');
+
+        await pg.evaluate(() => {
+          KIT.setFilter({ entity: 'IC', books: null });
+          const demo = MOCK.forwardCarryDemo;
+          MOCK.forwardCarryDemo = opts => {
+            const response = demo(opts);
+            response.positions.filter(p => p.entity === 'IC').forEach(p => { p.carry = null; });
+            return response;
+          };
+        });
+        await pg.locator('#ctl .hz').getByRole('button', { name: '1M', exact: true }).click();
+        await pg.locator('#ban').getByText('Фондирование этих позиций не вошло в итоги.').waitFor();
+        assert.strictEqual(await netTile.locator('.v').innerText(), '—');
+        assert.strictEqual((await netTile.locator('.s tr').first().innerText()).trim(), 'нет позиций с прогнозом');
+        assert.ok((await netTile.locator('.s tr').last().innerText()).includes(warning));
+      }
       assert.deepStrictEqual(errors, []);
     } finally {
       await browser.close();
