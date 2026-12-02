@@ -82,8 +82,9 @@
   // что меняет валюта отчёта (#105): показывается в подсказке и в меню переключателя. Соглашение подписей: символ
   // валюты — валюта отчёта, сумма пересчитана; код (RUB, USD…) — своя валюта, не пересчитывается
   K.REPR_NOTE = [
-    ['пересчитываются по споту', 'MV, DV01, CS01, базис и спред к КБД, PnL (день, MTD, YTD), кэрри, потоки, фондирование, ≈ ОВП, объёмы и выплаты рублёвого рынка'],
-    ['в своей валюте', 'номинал бумаги (mm RUB, mm USD…), ОВП «mm в вал.», оборот рынка (mm RUB), цены, доходности и спреды (%, б.п.), курсы'],
+    ['пересчитываются по споту', 'MV, DV01, CS01, базис и спред к КБД, PnL (день, MTD, YTD), кэрри, потоки, фондирование, объёмы и выплаты рублёвого рынка'],
+    ['в своей валюте', 'номинал бумаги (mm RUB, mm USD…), ОВП «В вал., mm», оборот рынка (mm RUB), цены, доходности и спреды (%, б.п.), курсы'],
+    ['ОВП', 'плитка «ОВП» показывает эквивалент в USD, график «ОВП и курсы» (C06) — в валюте отчёта'],
     ['подписи', 'символ (' + K.SYM[K.repr] + ') — валюта отчёта; код валюты (RUB, USD…) — своя валюта суммы'],
   ];
   K.setRepr = c => { try { localStorage.setItem('concepts-repr', c); } catch (e) { } location.reload(); };
@@ -1986,16 +1987,31 @@
   // Отдельный маленький слой, чтобы перевести хранение на сервер по пользователю (#109, /api/v1/views), не трогая
   // таблицы: сейчас — localStorage браузера (живёт по адресу страницы), чтение и запись в try/catch (в приватном окне
   // и без доступа к хранилищу вид просто не запоминается). Значение — JSON-объект; get отдаёт копию или null.
+  const C16_BOOKS_KEY = K.C16_BOOKS_KEY = 'c16:books';
   K.viewStore = (() => {
     const P = 'tdm.view.v1:', mem = {};
+    // HUD следит за выбором книг C16 и в открытой вкладке, и при изменениях в соседней.
+    window.addEventListener?.('storage', e => {
+      if (e.storageArea !== localStorage || (e.key !== P + C16_BOOKS_KEY && e.key !== null)) return;
+      delete mem[C16_BOOKS_KEY];
+      fire(C16_BOOKS_KEY);
+    });
     return {
       get(key) {
         let s = mem[key];
         if (s === undefined) { try { s = localStorage.getItem(P + key); } catch (e) { s = null; } }
         try { return s ? JSON.parse(s) : null; } catch (e) { return null; }
       },
-      set(key, val) { const s = JSON.stringify(val); mem[key] = s; try { localStorage.setItem(P + key, s); } catch (e) { } },
-      reset(key) { mem[key] = null; try { localStorage.removeItem(P + key); } catch (e) { } },
+      set(key, val) {
+        const s = JSON.stringify(val); mem[key] = s;
+        try { localStorage.setItem(P + key, s); } catch (e) { }
+        if (key === C16_BOOKS_KEY) fire(key);
+      },
+      reset(key) {
+        mem[key] = null;
+        try { localStorage.removeItem(P + key); } catch (e) { }
+        if (key === C16_BOOKS_KEY) fire(key);
+      },
     };
   })();
   // ---------- формат отрицательных чисел (#153) ----------
@@ -4579,7 +4595,9 @@
 
   // KPI-плитка; spec — для разбора по щелчку. sub — строка или разбивка-массив [[подпись, значение], …] (B2-3, #103):
   // строки в стиле плитки ОВП — подпись слева, цифра справа, табличные цифры.
-  K.kpiRows = rows => '<table class="k-kb"><tbody>' + rows.map(r => '<tr' + (r[2] ? ' title="' + esc(r[2]) + '"' : '') + '><td class="c">' + r[0] + '</td><td>' + r[1] + '</td></tr>').join('') + '</tbody></table>';
+  K.kpiRows = rows => '<table class="k-kb"><tbody>' + rows.map(([label, value, tip, cls]) => '<tr' +
+    (cls ? ' class="' + esc(cls) + '"' : '') + (tip ? ' title="' + esc(tip) + '"' : '') +
+    '><td class="c">' + label + '</td><td>' + value + '</td></tr>').join('') + '</tbody></table>';
   K.kpiSub = sub => Array.isArray(sub) ? (sub.length ? K.kpiRows(sub) : '<span class="mut3">—</span>') : (sub || '&nbsp;');
   K.kpi = (label, valueHtml, sub, spark, tip, attrs) => '<div class="k-kpi"' + (attrs || '') + '><div class="l">' + K.hint(label, tip) + '</div><div class="v">' + valueHtml + '</div><div class="s">' +
     K.kpiSub(sub) + '</div>' + (spark || '') + '</div>';
@@ -4600,11 +4618,11 @@
   };
 
   // ---------- ОВП в шапке (R43) ----------
-  // Мини-таблица: валюта на строку — сумма в валюте (mm) и эквивалент в валюте отчёта, по |эквиваленту| по убыванию,
+  // Мини-таблица: валюта на строку — сумма в валюте (mm) и эквивалент в USD, по |эквиваленту| по убыванию,
   // один формат (1 знак, разделитель тысяч, знак цветом); строки, которые округляются до 0.0 mm, — под «+N прочих».
   // Суммы — по ногам (INSTR.fxIn: ключи fx_delta прогона; вторая валюта кросса — в своей строке).
-  K.tips.fxMini = 'Открытая валютная позиция по валютам, mm в валюте и ≈ в валюте отчёта по курсу прогона. Слагаемые: облигации — грязная MV в валюте минус валютный пассив фондирования (грязная MV на прошлый перенос ОВП, за стоимостью дня не следует) плюс купоны дня, то есть валютный PnL с прошлого переноса; вечерний перенос уводит его в деривативную книгу (предварительно: residual прошлых дней не накапливается), без пассива (фондирование не настроено, проблема) — вся грязная MV; деривативы и FX — FX-дельта по ногам (у кросса — обе валюты); сделки переноса ОВП — их сумма. Щелчок по цифре — из каких позиций';
-  K.tips.fxMiniPub = 'Открытая валютная позиция прогона по валютам, mm в валюте и ≈ в валюте отчёта по курсу прогона. Где книгу покрывает отчёт ОВП банка — его цифра плюс слагаемые, которых в отчёте нет, из позиций (какие — по настройке адаптера); книги вне отчёта и книги с устаревшим отчётом — из позиций. Метка у валюты — источник: «отчёт», «из позиций» или «отчёт + поз.». Часть отчёта по юрлицу целиком входит только без фильтра книг или когда фильтр покрывает все её книги. FX-дельта и PnL FX позиций не меняются. Щелчок по цифре — позиции с FX-дельтой в валюте (разбор из позиций, не отчёт)';
+  K.tips.fxMini = 'Открытая валютная позиция (ОВП) в миллионах каждой валюты и в миллионах долларов США. Эквивалент по курсу прогона или отчёта ОВП. Итог — сумма эквивалентов со знаком.';
+  K.tips.fxMiniPub = 'Открытая валютная позиция прогона по валютам. Где книгу покрывает отчёт ОВП банка — его цифра плюс слагаемые, которых в отчёте нет, из позиций (какие — по настройке адаптера); книги вне отчёта и книги с устаревшим отчётом — из позиций. Метка у валюты — источник: «отчёт», «из позиций» или «отчёт + поз.». Часть отчёта по юрлицу целиком входит только без фильтра книг или когда фильтр покрывает все её книги. FX-дельта и PnL FX позиций не меняются. Щелчок по цифре — позиции с FX-дельтой в валюте (разбор из позиций, не отчёт)';
   // ---------- публикуемая ОВП прогона (TDM#416, M.ocp из D.OCP) ----------
   // справочник книги ОВП: прогона (M.book), иначе периода (meta); юрлицо книги — только отсюда (K.ocpScope и выбор книг
   // C16 — по одному правилу: книга без справочника под фильтром юрлица не входит и в выборе не предлагается)
@@ -4613,6 +4631,37 @@
   // TDM#567 (D10): meta — справочник книг того же дня (ответ истории, день или период): книга, сменившая юрлицо или
   // тип, на прошлом дне фильтруется по тогдашним, не по нынешним; без meta — справочник прогона
   K.ocpBook = (id, meta) => (meta && meta[id]) || M.book[id] || (M.ocp && M.ocp.books && M.ocp.books[id]) || {};
+  K.c16BookSelection = () => {
+    const saved = K.viewStore.get(C16_BOOKS_KEY);
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return undefined;
+    const strings = list => list.filter(x => typeof x === 'string');
+    const sel = { entity: typeof saved.entity === 'string' ? saved.entity : null, off: Array.isArray(saved.off) ? strings(saved.off) : [] };
+    if (typeof saved.type === 'string') sel.type = saved.type;
+    if (Array.isArray(saved.on)) sel.on = strings(saved.on);
+    return sel;
+  };
+  // HUD передаёт строки прогона, C16 — строки истории. Юрлицо из справочника остаётся выбранным и без строк ОВП.
+  K.c16ResolveScope = (sel, byBook, meta) => {
+    const entities = [...new Set([
+      ...(M.entities || []).map(x => x.id), ...Object.values(meta || {}).map(b => b.entity), ...byBook.map(x => x.entity),
+    ].filter(Boolean))];
+    const entity = entities.includes(sel.entity) ? sel.entity : null;
+    const name = id => (M.book[id] || meta?.[id] || {}).name || id;
+    const ids = [...new Set(byBook.flatMap(x => x.book ? [x.book] : x.books || []))];
+    const allBooks = ids.sort((a, b) => name(a).localeCompare(name(b), 'ru') || a.localeCompare(b))
+      .map(id => ({ ...K.ocpBook(id, meta), id }));
+    const entityBooks = allBooks.filter(b => !entity || b.entity === entity);
+    const types = [...new Set(entityBooks.map(b => b.type).filter(t => t && t !== '—'))].sort();
+    const type = types.includes(sel.type) ? sel.type : null;
+    const books = entityBooks.filter(b => !type || b.type === type);
+    const off = new Set(sel.off), on = Array.isArray(sel.on) ? new Set(sel.on) : null;
+    // Сужение сохраняется, пока есть совпадение по снятой или выбранной книге. Пустой on — явный выбор ни одной книги.
+    const isNarrowed = list => off.size > 0 && (on?.size === 0 || list.some(b => off.has(b.id) || on?.has(b.id)));
+    const narrowed = isNarrowed(books);
+    const selected = narrowed ? books.filter(b => !off.has(b.id) && (!on || on.has(b.id))) : books;
+    const filter = narrowed && !selected.length ? null : { entity, type, books: narrowed ? selected.map(b => b.id) : null };
+    return { entity, entities, type, types, books, allBooks, narrowed, allNarrowed: isNarrowed(allBooks), selected, filter };
+  };
   // строки M.ocp.byBook под фильтром книг: строка книги — если книга проходит фильтр (юрлицо, деск, книги, валюта);
   // строка части отчёта по юрлицу (book null, books — её книги) — только своего юрлица и если фильтр снят или покрывает
   // все её книги; без книг (books пуст) — только без фильтра книг и деска;
@@ -4659,22 +4708,39 @@
   K.ocpSrcTitle = src => Object.entries(src || {}).filter(([, v]) => v).map(([s, v]) => (((M.ocp || {}).sourceNames || {})[s] || s) + ' ' + f.mns(v, 1)).join(' · ');
   // курс валюты к валюте отчёта: курса прогона нет (валюта только в отчёте ОВП) — курс из блока ОВП
   const reprRate = c => (M.toRepr && M.toRepr[c]) || (M.ocp && M.ocp.byCcy && M.ocp.byCcy[c] && M.ocp.byCcy[c].rate && M.fx[K.repr] ? M.ocp.byCcy[c].rate / M.fx[K.repr] : 1);
+  // Курсы к рублю, независимо от валюты отчёта. real.js заполняет пропуски в M.fx единицей, поэтому
+  // для ОВП берём исходные курсы прогона. Как на C16, курс отчёта ОВП дополняет курс прогона.
+  const rubRate = c => {
+    const rate = (M.source === 'real' ? window.CONCEPTS_RUN.FX : M.fx)[c];
+    if (Number.isFinite(rate) && rate > 0) return rate;
+    const reported = M.ocp?.byCcy?.[c]?.rate;
+    return Number.isFinite(reported) && reported > 0 ? reported : null;
+  };
+  const ocpToUsd = (v, c) => {
+    if (c === 'USD') return v;
+    const rate = rubRate(c), usd = rubRate('USD');
+    return rate && usd ? v * rate / usd : null;
+  };
   // строки ОВП по валютам: публикуемая ОВП (v, src — суммы по источникам, pub: true); der — Σ FX-дельт
   // позиций — только отдельным разбором (der); публикуемой ОВП нет — строк нет (K.ocpNone), TDM#566
-  K.fxRows = L => {
-    const S = K.ocpScope(), der = c => M.sum(L, p => INSTR.fxIn(p, c));
-    let R;
-    if (S) {
-      const by = {};
-      S.lines.forEach(x => { if (x.ccy === 'RUB') return; const r = by[x.ccy] = by[x.ccy] || { c: x.ccy, v: 0, src: {} }; r.v += x.amount || 0; r.src[x.source] = (r.src[x.source] || 0) + (x.amount || 0); });
-      R = Object.values(by).map(r => Object.assign(r, { pub: true, der: der(r.c), eq: r.v * reprRate(r.c) }));
-    } else R = [];  // публикуемой ОВП нет: Σ FX-дельт позиций ОВП не подменяет (TDM#566, K.ocpNone)
-    return R.sort((a, b) => (Math.abs(b.eq) - Math.abs(a.eq)) || a.c.localeCompare(b.c));
+  K.fxRows = (L, { ocpFilter, usd = false } = {}) => {
+    const S = ocpFilter !== null && K.ocpScope(undefined, undefined, ocpFilter);
+    if (!S) return [];
+    const by = {};
+    S.lines.forEach(x => {
+      if (x.ccy === 'RUB' || (usd && x.amount == null)) return;
+      const r = by[x.ccy] = by[x.ccy] || { c: x.ccy, v: 0, src: {} };
+      r.v += x.amount || 0;
+      r.src[x.source] = (r.src[x.source] || 0) + (x.amount || 0);
+    });
+    const R = Object.values(by).map(r => Object.assign(r, { pub: true, der: M.sum(L, p => INSTR.fxIn(p, r.c)), eq: usd ? ocpToUsd(r.v, r.c) : r.v * reprRate(r.c) }));
+    const rank = r => r.eq == null ? -1 : Math.abs(r.eq);
+    return R.sort((a, b) => rank(b) - rank(a) || a.c.localeCompare(b.c));
   };
   K.FX_MINOR = 0.05e6;  // меньше — 0.0 mm: в «прочих»
   // заметка под ОВП: часть отчёта по юрлицу не вошла из-за фильтра, фильтр портфелей (K.ocpScope)
-  K.ocpNote = () => {
-    const S = K.ocpScope();
+  K.ocpNote = ocpFilter => {
+    const S = ocpFilter !== null && K.ocpScope(undefined, undefined, ocpFilter);
     return (S && S.notes.length ? '<span class="mut3 k-ocpnote" title="' + esc(S.notes.join('; ')) + '">ОВП под фильтром — не вся (' + S.notes.length + ')</span> ' : '') +
       (S && S.ccyNote ? '<span class="mut3 k-ocpnote" title="' + esc(S.ccyNote) + '">валюта: ОВП и позиции по-разному</span> ' : '');
   };
@@ -4684,28 +4750,38 @@
   // сервера (M.ocp.methodNote); пусто, когда по текущей
   // По basis report_base_plus_day подпись сервера — про строки с отчётом ещё с деривативами: под фильтром книг она есть,
   // только если такая строка в срезе; иная методика (basis) — на весь прогон
-  K.ocpMethodText = () => {
+  K.ocpMethodText = ocpFilter => {
     if (!M.ocp || !M.ocp.methodNote) return '';
-    if (M.ocp.basis === 'report_base_plus_day') { const S = K.ocpScope(); if (!S || !S.lines.some(x => x.baseKind === 'with_derivatives')) return ''; }
+    if (M.ocp.basis === 'report_base_plus_day') { const S = K.ocpScope(undefined, undefined, ocpFilter); if (!S || !S.lines.some(x => x.baseKind === 'with_derivatives')) return ''; }
     return M.ocp.methodNote;
   };
-  K.ocpMethodNote = () => { const n = K.ocpMethodText(); return n ? '<span class="k-ocpmethod" style="color:var(--warn)" title="' + esc(n) + '">' + esc(n) + '</span> ' : ''; };
+  K.ocpMethodNote = ocpFilter => { const n = K.ocpMethodText(ocpFilter); return n ? '<span class="k-ocpmethod" style="color:var(--warn)" title="' + esc(n) + '">' + esc(n) + '</span> ' : ''; };
   K.ocpNone = 'ОВП нет: в этом прогоне нет публикуемой ОВП (прогон до её блока, ошибка расчёта или демо). Причина по отчёту ОВП — на экране «ОВП» (C16)';
-  K.fxMini = function (L) {
-    if (!K.ocpScope()) return '<span class="mut3" title="' + esc(K.ocpNone) + '">ОВП нет · <a href="c16-ocp.html">почему</a></span>';
-    const R = K.fxRows(L);
+  const ocpHref = () => {
+    const sel = window.CONCEPTS_SEL, query = sel && new URLSearchParams(sel).toString();
+    return 'c16-ocp.html' + (query ? '?' + query : '');
+  };
+  K.fxMini = function (L, { ocpFilter } = {}) {
+    if (!Array.isArray(M.ocp?.byBook)) return '<span class="mut3" title="' + esc(K.ocpNone) + '">ОВП нет · <a href="' + esc(ocpHref()) + '">почему</a></span>';
+    if (ocpFilter === null) return '<span class="mut3">книги не выбраны</span>';
+    const R = K.fxRows(L, { ocpFilter, usd: true });
     if (!R.length) return '<span class="mut3">открытых позиций нет</span>';
     const minor = r => Math.abs(r.v) < K.FX_MINOR;
     const big = R.filter(r => !minor(r)), rest = R.filter(minor);
     // у публикуемой ОВП — метка источника у валюты; разбор по щелчку — позиции с FX-дельтой в валюте
     const mark = r => r.pub ? ' <small class="mut3 k-ocpsrc" title="' + esc(K.ocpSrcTitle(r.src) + ' · FX-дельта позиций ' + f.mns(r.der, 1)) + '">' + esc(K.ocpSrcMark(r.src)) + '</small>' : '';
     const row = (r, cls) => '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td class="c">' + esc(r.c) + mark(r) + '</td><td>' +
-      K.d(Object.assign({ title: 'ОВП ' + r.c + (r.pub ? ' — позиции с FX-дельтой (разбор из позиций)' : ' (FX-дельта)'), unit: 'mm ' + r.c, fmt: v => f.mns(v, 1), list: L, val: p => INSTR.fxIn(p, r.c) }, r.pub ? { v: r.v } : {}), f.mns(r.v, 1)) +
+      K.d(Object.assign({ title: 'ОВП ' + r.c + (ocpFilter ? ' (книги C16)' : '') + (r.pub ? ' — позиции с FX-дельтой (разбор из позиций)' : ' (FX-дельта)'), unit: 'mm ' + r.c, fmt: v => f.mns(v, 1), list: L, val: p => INSTR.fxIn(p, r.c) }, r.pub ? { v: r.v } : {}), f.mns(r.v, 1)) +
       '</td><td class="' + f.cls(r.eq) + '">' + f.mns(r.eq, 1) + '</td></tr>';
-    return '<table class="k-fxm"><thead><tr><th>вал.</th><th>mm в вал.</th><th>≈ mm ' + K.SYM[K.repr] + '</th></tr></thead><tbody>' +
+    const net = R.reduce((sum, r) => sum + (r.eq ?? 0), 0);
+    const missing = R.filter(r => r.eq == null).map(r => r.c);
+    const netMark = missing.length ? ' ' + K.hint('*', 'Без курса к USD, вне итога: ' + missing.join(', ')) : '';
+    const method = K.ocpMethodNote(ocpFilter);
+    return '<table class="k-fxm"><thead><tr><th>Валюта</th><th>В вал., mm</th><th>Экв., mm $</th></tr></thead><tbody>' +
       big.map(r => row(r)).join('') +
       (rest.length ? '<tr class="more" data-fxmore="' + rest.length + '"><td colspan="3" title="' + esc(rest.map(r => r.c + ' ' + f.mns(r.v, 3) + ' mm').join(' · ')) + '">+' + rest.length + ' прочих: ' + esc(rest.map(r => r.c).join(', ')) + '</td></tr>' + rest.map(r => row(r, 'small')).join('') : '') +
-      '</tbody></table>' + (K.ocpMethodText() ? '<div class="mut3" style="font-size:10.5px" data-ocp-method>' + K.ocpMethodNote() + '</div>' : '');
+      '</tbody><tfoot><tr><td class="c" colspan="2">Итого нетто' + netMark + '</td><td class="' + f.cls(net) + '">' + f.mns(net, 1) + '</td></tr></tfoot></table>' +
+      (method ? '<div class="mut3" style="font-size:10.5px" data-ocp-method>' + method + '</div>' : '');
   };
   document.addEventListener('click', e => {
     const t = e.target.closest && e.target.closest('[data-fxmore]');
@@ -4721,7 +4797,9 @@
   K.hud = function (el, opt) {
     opt = opt || {};
     const FIT_MIN = 3, FIT_MAX = 12;
-    let cur = null, scopes = {};  // cur — данные последней отрисовки; scopes — разбор по щелчку цифр в строках валют (K.dScope), освобождается при их перерисовке
+    const rubOrder = { 'RUB RUONIA': 0, 'RUB KEY': 1 };
+    const hudScope = K.dScope(), scopes = {};
+    let cur = null;
     // строки валют карточки id при n строках; цифры строк — в своей области записей разбора, прошлая освобождается
     const ccyRows = (id, n) => {
       const { L, k } = cur, sc = scopes[id] || (scopes[id] = K.dScope());
@@ -4757,7 +4835,7 @@
         });
       } finally { cards.forEach(c => { c.style.alignSelf = ''; }); }
     }
-    function draw() {
+    function render() {
       const L = K.list(), k = M.kpis(L);
       cur = { L, k };
       const pnlH = M.hist.pnl.total.slice(-30);
@@ -4766,18 +4844,31 @@
       const omitted = M.sumX(L, p => p.fundingDay == null ? p.carryDay : null);
       const netNote = omitted.n ? K.u('Не в нетто: кэрри ' + f.k(omitted.v) + ' тыс ₽ у ' + omitted.n + ' поз. без фондирования') : '';
       const netMark = netNote ? ' ' + K.hint('*', netNote) : '';
+      const rubRows = M.curves.filter(c => c.ccy === 'RUB' && c.kind === 'rate')
+        .sort((a, b) => (rubOrder[a.id] ?? 2) - (rubOrder[b.id] ?? 2))
+        .flatMap(c => {
+          const val = p => p.dv01ByCurve[c.id], label = c.short || c.name || c.id;
+          if (rubOrder[c.id] == null && !M.sum(L, val)) return [];
+          return [[K.hint(esc(label), K.curveTip(c.id)), K.d({ title: 'DV01 ' + label, unit: 'тыс ₽/бп', list: L, val })]];
+        });
+      if (M.ofzView !== 'kbd') rubRows.push([K.hint('базис ОФЗ', K.tips.basis01),
+        K.d({ title: 'Базис ОФЗ−RUONIA', unit: 'тыс ₽/бп', list: L, val: 'basis01' }), null, 'sep']);
+      const savedBooks = K.c16BookSelection();
+      const ocpFilter = savedBooks && K.c16ResolveScope(savedBooks, M.ocp?.byBook || [], M.ocp?.books).filter;
+      const ocpPositions = ocpFilter ? M.positions.filter(p => SC.bookIn(ocpFilter, p.book, K.ocpBook(p.book))) : L;
+      const bookHint = ocpFilter === null ? 'На экране C16 книги не выбраны'
+        : ocpFilter ? [ocpFilter.books ? 'Книг выбрано: ' + ocpFilter.books.length : 'Все книги в выбранном срезе',
+          ocpFilter.entity && 'юрлицо: ' + ((M.entities || []).find(e => e.id === ocpFilter.entity)?.name || ocpFilter.entity),
+          ocpFilter.type && 'тип: ' + ocpFilter.type].filter(Boolean).join(' · ') : '';
+      const bookMark = bookHint ? ' <small class="k-ocpbooks">' + K.hint('книги C16', bookHint + '. Фильтр шапки к ОВП не применяется.') + '</small>' : '';
       el.innerHTML = '<div class="k-kpis">' +
         K.kpi('PnL дня', K.d({ title: 'PnL дня', unit: 'mm ₽', fmt: v => f.mns(v, 2), list: L, val: p => p.pnl.total }, f.mns(k.pnl, 1)) + K.kpiUnit('mm ₽'),
           [['MTD', K.d({ title: 'PnL MTD', unit: 'mm ₽', fmt: v => f.mns(v, 1), list: K.pnlPeriodList(L), val: 'pnlMtd' }) + K.partial('mtd')],
            ['YTD', K.d({ title: 'PnL YTD', unit: 'mm ₽', fmt: v => f.mns(v, 0), list: K.pnlPeriodList(L), val: 'pnlYtd' }) + K.partial('ytd')]], K.spark(pnlH, 64, 20)) +
         K.kpi('DV01 ставки', K.d({ title: 'DV01 ставки (все кривые)', unit: 'тыс ₽/бп', list: L, val: 'dv01' }) + K.kpiUnit('тыс ₽/бп'),
           ccyRows('dv01', FIT_MIN), null, K.tips.dv01, opt.fitCcy ? ' data-fit="dv01"' : '') +
-        K.kpi('DV01 RUONIA', K.d({ title: 'DV01 RUONIA', unit: 'тыс ₽/бп', list: L, val: p => p.dv01ByCurve['RUB RUONIA'] }) + K.kpiUnit('тыс ₽/бп'),
-          [['КС', K.d({ title: 'DV01 КС', unit: 'тыс ₽/бп', list: L, val: p => p.dv01ByCurve['RUB KEY'] })],
-           M.ofzView === 'kbd' ? [K.hint('КБД', K.tips.kbd), K.d({ title: 'DV01 КБД (ОФЗ)', unit: 'тыс ₽/бп', list: L, val: p => p.dv01ByCurve['RUB OFZ'] })]
-             : [K.hint('базис ОФЗ', K.tips.basis01), K.d({ title: 'Базис ОФЗ−RUONIA', unit: 'тыс ₽/бп', list: L, val: 'basis01' })],
-           [K.hint('спред к КБД', K.tips.ofzSpr01), K.d({ title: 'Спред ОФЗ к КБД', unit: 'тыс ₽/бп', list: L, val: 'ofzSpr01' })]], null,
-          K.tips.ruonia + '\n\n' + (M.ofzView === 'kbd' ? K.tips.kbd : K.tips.basis01)) +
+        K.kpi('DV01 RUB', K.d({ title: 'DV01 RUB (ставки)', unit: 'тыс ₽/бп', list: L, val: p => INSTR.dv01In(p, 'RUB') }) + K.kpiUnit('тыс ₽/бп'),
+          rubRows, null, 'Сумма DV01 по кривым рублёвых ставок.') +
         K.kpi('CS01', K.d({ title: 'CS01', unit: 'тыс ₽/бп', list: L, val: 'cs01' }) + K.kpiUnit('тыс ₽/бп'),
           [['корп. RUB', K.d({ title: 'CS01 корп RUB', unit: 'тыс ₽/бп', list: L.filter(p => p.ccy === 'RUB'), val: 'cs01' })],
            ['вал.', K.d({ title: 'CS01 валютные', unit: 'тыс ₽/бп', list: L.filter(p => p.ccy !== 'RUB'), val: 'cs01' })]], null, K.tips.cs01) +
@@ -4787,11 +4878,18 @@
            [K.hint('фондир.', K.tips.funding), K.d({ title: 'Фондирование за день', unit: 'тыс ₽', fmt: f.k, list: L, val: 'fundingDay', nullable: true })]], null, K.tips.netCarry, ' data-net-carry') +
         K.kpi('Облигации MV', K.d({ title: 'MV облигаций', unit: 'bn ₽', fmt: v => f.bn(v, 1), list: L.filter(p => !M.deal(p)), val: 'mv', color: false }) + K.kpiUnit('bn ₽'),
           ccyRows('mv', FIT_MIN), null, null, opt.fitCcy ? ' data-fit="mv"' : '') +
-        '<div class="k-kpi k-fxk"><div class="l">' + K.hint('ОВП', M.ocp ? K.tips.fxMiniPub : K.tips.fxMini) + '</div><div class="v">' + K.fxMini(L) + '</div><div class="s">' + K.ocpNote() + '<a class="go" href="c06-launchpad.html#fx" title="плитка «ОВП и курсы»: бонды и деривативы по валютам, курсы, PnL FX">подробно (C06) →</a></div></div>' +
+        '<div class="k-kpi k-fxk"><div class="l">' + K.hint('ОВП', K.tips.fxMini + (M.ocp ? '\n\n' + K.tips.fxMiniPub : '')) + bookMark +
+          '</div><div class="v">' + K.fxMini(ocpPositions, { ocpFilter }) + '</div><div class="s"><a class="go" href="' + esc(ocpHref()) + '">подробно (C16) →</a> ' +
+          K.ocpNote(ocpFilter) + '</div></div>' +
         '</div>';
+    }
+    function draw() {
+      K.dFree(hudScope);
+      const prev = K.dScopeSet(hudScope);
+      try { render(); } finally { K.dScopeSet(prev); }
       if (opt.fitCcy) fit();
     }
-    draw(); K.live(el, 'filter', draw);
+    draw(); K.live(el, 'filter', draw); K.live(el, C16_BOOKS_KEY, draw);
     if (opt.fitCcy) {
       // раскладка зависит от ширины окна (число колонок сетки, перенос карточек в другой ряд), шрифты и разворот «+N прочих» у ОВП меняют высоту
       // карточек: подгонка заново; при смене только высоты — нет (подгонка сама высоту ряда не меняет)

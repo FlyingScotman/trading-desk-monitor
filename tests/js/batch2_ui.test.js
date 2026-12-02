@@ -16,10 +16,10 @@ function el() {
     appendChild(c) { this.children.push(c); return c; }, append(...c) { this.children.push(...c); },
     querySelector() { return null; }, querySelectorAll() { return []; }, addEventListener() {}, setAttribute() {}, remove() {} };
 }
-function load(data) {
+function load(data, prefs = {}) {
   const document = { addEventListener() {}, createElement: el, documentElement: el(), body: el(), querySelector() { return null; }, querySelectorAll() { return []; }, getElementById: () => el() };
   const ctx = { window: {}, document, URLSearchParams, console, location: { href: 'http://x/', search: '', hostname: 'x' }, setTimeout,
-    localStorage: { getItem() { return null; }, setItem() {} }, getComputedStyle: () => ({ getPropertyValue: () => '#888888' }), MutationObserver: class { observe() {} } };
+    localStorage: { getItem(k) { return prefs[k] ?? null; }, setItem() {} }, getComputedStyle: () => ({ getPropertyValue: () => '#888888' }), MutationObserver: class { observe() {} } };
   ctx.window = ctx;
   vm.createContext(ctx);
   if (data) { loadRun(ctx); data(ctx.window.CONCEPTS_RUN); vm.runInContext(P('concepts/lib/real.js'), ctx); }
@@ -167,10 +167,10 @@ t('R39: демо — замещающие и евробонды Минфина �
 // ---------- R43: ОВП в шапке ----------
 t('R43: ОВП — мини-таблица: валюта на строку, по |эквиваленту|, мелкие — в «+N прочих»', () => {
   const { M, K, I } = load();
-  const R = K.fxRows(M.positions);
+  const R = K.fxRows(M.positions, { usd: true });
   assert.deepStrictEqual(R.map(r => Math.abs(r.eq)), R.map(r => Math.abs(r.eq)).sort((a, b) => b - a));
   const html = K.fxMini(M.positions);
-  assert.ok(/<table class="k-fxm">/.test(html) && /mm в вал\./.test(html) && /≈ mm ₽/.test(html), 'единицы — в заголовке');
+  assert.ok(/<table class="k-fxm">/.test(html) && /В вал\., mm/.test(html) && /Экв\., mm \$/.test(html), 'единицы — в заголовке');
   const minor = R.filter(r => Math.abs(r.v) < K.FX_MINOR);
   assert.ok(minor.length >= 2 && minor.some(r => r.c === 'GBP') && minor.some(r => r.c === 'AED'), 'демо: мелкие GBP и AED');
   assert.ok(html.includes('+' + minor.length + ' прочих'));
@@ -183,7 +183,119 @@ t('R43: ОВП — мини-таблица: валюта на строку, по
   // по ногам: вторая валюта кросса — своя строка (FX-дельта по ключам fx_delta)
   const usd = R.find(r => r.c === 'USD');
   near(usd.v, M.positions.reduce((s, p) => s + I.fxIn(p, 'USD'), 0), 'USD по ногам');
-  assert.ok(/c06-launchpad\.html#fx/.test(P('concepts/lib/kit.js')) && /location\.hash === '#fx'/.test(P('concepts/c06-launchpad.html')), 'щелчок — ОВП в C06');
+  assert.match(html, /<tfoot>.*Итого нетто/);
+});
+
+t('HUD: DV01 RUB — сумма кривых ставок и разбор по ней, базис отдельно', () => {
+  const { M, K } = load();
+  const p = M.positions[0], L = [p], box = el();
+  K.list = () => L;
+  const extra = { id: 'RUB EXTRA', ccy: 'RUB', kind: 'rate', short: 'Доп. ставка', name: 'Доп. ставка' };
+  M.curves.unshift(extra);
+  M.curve[extra.id] = extra;
+  p.dv01ByCurve = { 'RUB RUONIA': 6000, 'RUB KEY': -2000, 'RUB OFZ': 9000, 'USD SOFR': 4000, [extra.id]: 0 };
+  p.basis01 = 9000;
+  p.ofzSpr01 = 8000;
+  const hud = K.hud(box);
+  const total = () => K._reg.findLast(s => s?.title === 'DV01 RUB (ставки)').val(p);
+  const components = () => [...box.innerHTML.match(/DV01 RUB<\/span>.*?<tbody>(.*?)<\/tbody>/s)[1].matchAll(/<td class="c">(?:<span[^>]*>)?([^<]+)/g)].map(m => m[1]);
+  assert.equal(total(), 4000);
+  assert.deepStrictEqual(components(), ['RUONIA', 'КС', 'базис ОФЗ']);
+  assert.match(box.innerHTML, /<tr class="sep"><td class="c">.*?базис ОФЗ/s);
+  assert.ok(!box.innerHTML.includes('>спред к КБД<'));
+  p.dv01ByCurve[extra.id] = 3000;
+  hud.redraw();
+  assert.equal(total(), 7000);
+  assert.deepStrictEqual(components(), ['RUONIA', 'КС', 'Доп. ставка', 'базис ОФЗ']);
+  M.ofzView = 'kbd';
+  Object.assign(M.curve['RUB OFZ'], { kind: 'rate', short: 'КБД' });
+  p.dv01ByCurve[extra.id] = 0;
+  hud.redraw();
+  assert.equal(total(), 13000);
+  assert.deepStrictEqual(components(), ['RUONIA', 'КС', 'КБД']);
+  assert.ok(!box.innerHTML.includes('>базис ОФЗ<') && !box.innerHTML.includes('>спред к КБД<'));
+});
+
+t('ОВП в HUD: эквивалент и нетто в USD при RUB, USD и CNY, включая прочие и пропущенные курсы', () => {
+  for (const repr of ['RUB', 'USD', 'CNY']) {
+    const { M, K } = load(null, { 'concepts-repr': repr });
+    assert.equal(K.repr, repr);
+    M.ocp.byBook = Object.entries({ USD: 1e6, EUR: -1e6, JPY: 0.04e6, BGN: 3e6 }).map(([ccy, amount]) => ({ ccy, amount, source: 'derived' }));
+    Object.assign(M.fx, { USD: 100, EUR: 120, JPY: 0, BGN: 0 });
+    M.ocp.byCcy = { JPY: { rate: 200 } }; // малую строку видно в итоге, даже когда она свёрнута
+    const rows = () => Object.fromEntries(K.fxRows([], { usd: true }).map(r => [r.c, r.eq]));
+    assert.deepStrictEqual(rows(), { EUR: -1.2e6, USD: 1e6, JPY: 0.08e6, BGN: null });
+    const box = el(), hud = K.hud(box);
+    assert.match(box.innerHTML, /<tfoot>.*Итого нетто.*Без курса.*BGN.*\(0\.1\)<\/td>/);
+    assert.match(box.innerHTML, /BGN.*?<td[^>]*>—<\/td><\/tr>/);
+    delete M.fx.USD;
+    assert.deepStrictEqual(rows(), { USD: 1e6, EUR: null, JPY: null, BGN: null });
+    hud.redraw();
+    assert.match(box.innerHTML, /<tfoot>.*Итого нетто.*\+1\.0<\/td>/);
+    M.ocp.byCcy.USD = { rate: 100 };
+    assert.equal(rows().EUR, -1.2e6);
+  }
+});
+
+t('ОВП в HUD: фильтр C16 поверх выбора юрлица, типа, on/off и возврат к фильтру шапки', () => {
+  const { M, K } = load();
+  const box = el(), key = 'c16:books';
+  const meta = {
+    A1: { entity: 'A', type: 'X' }, A2: { entity: 'A', type: 'X' }, A3: { entity: 'A', type: 'X' },
+    A4: { entity: 'A', type: 'Y' }, B1: { entity: 'B', type: 'X' }
+  };
+  M.ocp.books = meta;
+  M.ocp.byBook = Object.entries({ A1: 1, A2: 2, A3: 4, A4: 8, B1: 16 }).map(([book, v]) => ({
+    entity: meta[book].entity, book: book === 'A3' ? null : book, books: [book], ccy: 'USD', amount: v * 1e6, source: 'derived'
+  }));
+  K.setFilter({ books: ['B1'], ccy: 'USD' });
+  const totals = () => box.innerHTML.match(/<tfoot>.*?Итого нетто.*?<td[^>]*>([^<]+)<\/td>/)?.[1];
+  const filter = () => JSON.parse(JSON.stringify(K.c16ResolveScope(K.c16BookSelection(), M.ocp.byBook, meta).filter));
+  K.hud(box);
+  assert.equal(K.c16BookSelection(), undefined);
+  assert.equal(totals(), '+16.0');
+  assert.doesNotMatch(box.innerHTML, /книги C16/);
+  K.viewStore.set(key, { entity: 'A', type: 'X', on: ['A1', 'A2'], off: ['A2'] });
+  assert.deepStrictEqual(filter(), { entity: 'A', type: 'X', books: ['A1'] });
+  assert.equal(totals(), '+1.0');
+  assert.match(box.innerHTML, /книги C16.*href="c16-ocp\.html".*подробно \(C16\)/);
+  assert.ok(K._reg.some(s => s?.title === 'ОВП USD (книги C16) — позиции с FX-дельтой (разбор из позиций)'));
+  assert.equal(K.fxRows(K.list())[0].v, 16e6, 'C06 использует фильтр шапки');
+  K.viewStore.set(key, { entity: 'A', type: 'X', off: ['A2'] });
+  assert.deepStrictEqual(filter(), { entity: 'A', type: 'X', books: ['A1', 'A3'] });
+  K.viewStore.set(key, { entity: 'A', type: 'X', on: [], off: ['A1'] });
+  assert.equal(filter(), null);
+  assert.match(box.innerHTML, /книги не выбраны/);
+  assert.equal(totals(), undefined);
+  K.viewStore.set(key, { entity: 'другое юрлицо', type: 'другой тип', on: ['выбранная в другом прогоне'], off: ['другая книга'] });
+  assert.deepStrictEqual(filter(), { entity: null, type: null, books: null });
+  assert.equal(totals(), '+31.0');
+  K.viewStore.reset(key);
+  assert.equal(totals(), '+16.0');
+});
+
+t('ОВП в HUD: снятая книга ушла, новая не входит, а юрлицо без ОВП остаётся выбранным', () => {
+  const { M, K } = load();
+  const box = el();
+  M.entities.push({ id: 'TEST-A', name: 'Тест А' }, { id: 'TEST-B', name: 'Тест Б' });
+  M.ocp.books = { A1: { entity: 'TEST-A' }, A5: { entity: 'TEST-A' } };
+  M.ocp.byBook = [
+    { entity: 'TEST-A', book: 'A1', ccy: 'USD', amount: 1e6, source: 'derived' },
+    { entity: 'TEST-A', book: 'A5', ccy: 'USD', amount: 5e6, source: 'derived' },
+    { entity: 'TEST-A', book: null, books: [], ccy: 'USD', amount: 50e6, source: 'report' },
+  ];
+  K.hud(box);
+  K.viewStore.set('c16:books', { entity: 'TEST-A', on: ['A1'], off: ['A2'] });
+  assert.match(box.innerHTML, /<tfoot>.*Итого нетто.*>\+1\.0<\/td>/);
+  assert.ok(box.innerHTML.includes('без книг — только без выбора книг'));
+  K.viewStore.set('c16:books', { entity: 'TEST-A', on: [], off: ['A2'] });
+  assert.match(box.innerHTML, /книги не выбраны/);
+  K.viewStore.set('c16:books', { entity: 'TEST-B', on: ['A1'], off: ['A2'] });
+  assert.match(box.innerHTML, /юрлицо: Тест Б/);
+  assert.match(box.innerHTML, /открытых позиций нет/);
+  assert.doesNotMatch(box.innerHTML, /Итого нетто/);
+  const historyScope = K.c16ResolveScope({ entity: 'TEST-H', off: [] }, M.ocp.byBook, { H1: { entity: 'TEST-H' } });
+  assert.equal(historyScope.filter.entity, 'TEST-H', 'юрлицо из справочника истории сохраняется без строк ОВП');
 });
 
 console.log(n + ' tests passed');

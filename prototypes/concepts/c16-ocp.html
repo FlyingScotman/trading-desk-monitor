@@ -122,38 +122,32 @@
   let chart = null;
   // свой выбор книг (TDM#533): юрлицо (null — все), снятые книги (off) и выбранные (on). Первый раз — юрлицо шапки и
   // все книги, дальше — своё, отдельно от шапки
-  // TDM#604: выбор один для всех дней ответа (график за 3 месяца — те же книги, что таблица). Пока в списке книг ничего
-  // не снято — входят все, новая книга тоже. Сужен (снята хоть одна книга списка) — входят только выбранные явно (on):
-  // книга, которой при выборе не было (только в старых днях, новый код), — снята
-  const SEL_KEY = 'c16:books';
-  const SEL = (() => {
-    const s = K.viewStore.get(SEL_KEY), str = a => a.filter(x => typeof x === 'string');
-    // type (TDM#556) — тип книги справочника (TRADING, HTM, …), null — все; нет в запомненном — все
-    if (s && typeof s === 'object') return Object.assign({ entity: typeof s.entity === 'string' ? s.entity : null, off: Array.isArray(s.off) ? str(s.off) : [] }, typeof s.type === 'string' ? { type: s.type } : {}, Array.isArray(s.on) ? { on: str(s.on) } : {});
-    const x = { entity: K.filter.entity || null, off: [] }; K.viewStore.set(SEL_KEY, x); return x;
-  })();
-  // снятые и выбранные книги хранятся как есть, без чистки по ответу: книга, которой в ответе нет (демо, другой прогон,
-  // ушла из истории), выбор не сужает (scopeFilter), а выбранное в рабочем прогоне не теряется
+  // TDM#604: выбор один для всех дней ответа (график за 3 месяца — те же книги, что таблица).
+  const SEL_KEY = K.C16_BOOKS_KEY;
+  const savedSelection = K.c16BookSelection();
+  const SEL = savedSelection || { entity: K.filter.entity || null, off: [] };
+  if (!savedSelection) K.viewStore.set(SEL_KEY, SEL);
+  let selectionScope;
+  // Снятые и выбранные книги хранятся как есть, в том числе при переключении источника данных.
   const setSel = patch => { Object.assign(SEL, patch); K.viewStore.set(SEL_KEY, SEL); render(); };
   // выбор, запомненный до TDM#604 (только снятые), если он сужен: выбранными считаются книги дня таблицы, кроме снятых
   // (то, что пользователь видел, когда снимал), — запоминается один раз; книга только старых дней — снята
   function migrateSel(d) {
-    if (Array.isArray(SEL.on) || !narrowed(bookList(null, null))) return;
+    if (Array.isArray(SEL.on) || !selectionScope.allNarrowed) return false;
     // день таблицы без строк (не посчитан, ошибка) — последний день ответа со строками; таких нет — не переносим
     const src = (d && (d.lines || []).length) ? d : [...(H.days || [])].reverse().find(x => (x.lines || []).length);
-    if (!src) return;
+    if (!src) return false;
     const today = new Set((src.lines || []).flatMap(x => x.book ? [x.book] : x.books || []));
-    SEL.on = bookList(null, null).map(b => b.id).filter(b => today.has(b) && !SEL.off.includes(b)); K.viewStore.set(SEL_KEY, SEL);
+    SEL.on = selectionScope.allBooks.map(b => b.id).filter(b => today.has(b) && !SEL.off.includes(b));
+    K.viewStore.set(SEL_KEY, SEL);
+    return true;
   }
-  // книги списка L, что входят: ничего в L не снято — все; иначе — выбранные явно
-  const narrowed = L => L.some(b => SEL.off.includes(b.id));
-  const onOf = L => narrowed(L) ? L.filter(b => !SEL.off.includes(b.id) && (!Array.isArray(SEL.on) || SEL.on.includes(b.id))) : L;
   // выбор по списку L: каждая книга списка — явно выбрана или снята, книги вне списка — как были
   // Первое сужение (по всему ответу ничего не было снято) берёт за основу все книги ответа без снятых, а не только
   // список на экране: книги другого юрлица или типа, которых пользователь не снимал, остаются выбранными (ревью #608)
   function choose(L, inc) {
-    const ids = L.map(b => b.id), all = bookList(null, null).map(b => b.id);
-    const base = narrowed(bookList(null, null)) && Array.isArray(SEL.on) ? SEL.on : all.filter(b => !SEL.off.includes(b));
+    const ids = L.map(b => b.id), all = selectionScope.allBooks.map(b => b.id);
+    const base = selectionScope.allNarrowed && Array.isArray(SEL.on) ? SEL.on : all.filter(b => !SEL.off.includes(b));
     setSel({ on: base.filter(b => !ids.includes(b)).concat(ids.filter(b => inc.has(b))), off: SEL.off.filter(b => !ids.includes(b)).concat(ids.filter(b => !inc.has(b))) });
   }
   const menuOpt = {};  // строка поиска меню книг между переоткрытиями
@@ -178,34 +172,9 @@
   const ccyOrder = (a, b) => ((M.ccyOrder || {})[a] ?? 99) - ((M.ccyOrder || {})[b] ?? 99) || a.localeCompare(b);
   const entityName = e => ((M.entities || []).find(x => x.id === e) || {}).name || e;
   const bookName = id => ((M.book || {})[id] || (H.books || {})[id] || {}).name || id;
-  // справочник книги — по тому же правилу, что K.ocpScope (K.ocpBook): юрлицо книги — из справочника, не из строки
-  const bookMeta = id => K.ocpBook(id, H.books || {});
-  // юрлица ответа; юрлицо выбора — запомненное, если оно есть в ответе, иначе все (подмена не сохраняется: другой
-  // прогон или демо на том же адресе не стирают выбор). EN — на перерисовку
-  const entsOf = () => [...new Set((H.days || []).flatMap(d => (d.lines || []).map(x => x.entity)).filter(Boolean))].sort((a, z) => entityName(a).localeCompare(entityName(z), 'ru'));
-  let EN = null, TY = null;
-  // типы книг ответа юрлица ent по справочнику (TDM#556: и книг ОВП без позиций, как их задал владелец)
-  const typesOf = ent => [...new Set(bookList(ent, null).map(b => bookMeta(b.id).type).filter(t => t && t !== '—'))].sort();
-  // книги ОВП юрлица ent (null — всех) типа ty (null — всех) за все дни ответа: книги строк и книги частей отчёта
-  function bookList(ent, ty) {
-    const m = new Map();
-    (H.days || []).forEach(d => (d.lines || []).forEach(x => (x.book ? [x.book] : x.books || []).forEach(b => {
-      const e = bookMeta(b).entity;
-      if (!m.has(b) && (!ent || e === ent) && (!ty || bookMeta(b).type === ty)) m.set(b, e);
-    })));
-    return [...m].map(([id, entity]) => ({ id, entity })).sort((a, z) => bookName(a.id).localeCompare(bookName(z.id), 'ru') || a.id.localeCompare(z.id));
-  }
-  // фильтр для K.ocpScope из выбора экрана; null — не выбрано ни одной книги. Список — книги юрлица и типа за все дни
-  // ответа: снятая книга, которой нет (ушла из истории, другое юрлицо), выбор не сужает. Под суженным выбором часть
-  // отчёта по юрлицу без книг не входит ни в один день (K.ocpScope, TDM#604). SF — на перерисовку
-  let SF = null;
-  function scopeFilter() {
-    const L = bookList(EN, TY), on = onOf(L).map(b => b.id);
-    if (on.length === L.length) return { entity: EN, type: TY, books: null };
-    return on.length ? { entity: EN, type: TY, books: on } : null;
-  }
   // суммы дня под выбором книг экрана: по валютам и по строкам (книга или часть отчёта)
   function slice(d) {
+    const { entity: EN, type: TY, filter: SF } = selectionScope;
     const meta = Object.assign({}, H.books, d.books);
     const sc = (SF && K.ocpScope(d.lines || [], meta, SF)) || { lines: [], notes: [], partial: false };
     // TDM#604: книги дня юрлица и типа выбора — сколько вошло, сколько нет; часть отчёта по юрлицу без книг, что не вошла
@@ -279,15 +248,17 @@
   // строка выбора книг над итогом: юрлицо, книги (меню с поиском) и пометка, что фильтр шапки здесь не действует
   function scopeBar() {
     const sb = h('div', 'c16-scope'); sb.setAttribute('data-c16-scope', '');
-    const ents = entsOf();
-    const L = bookList(EN, TY), inc = onOf(L), off = L.filter(b => !inc.includes(b)), n = inc.length, types = typesOf(EN);
-    const blbl = !off.length ? 'все книги · ' + L.length : n ? 'книги: ' + n + ' из ' + L.length : 'книги не выбраны';
+    const { entities, entity: EN, type: TY, types, books: L, selected: inc, narrowed } = selectionScope;
+    const ents = entities.slice().sort((a, z) => entityName(a).localeCompare(entityName(z), 'ru'));
+    const off = L.filter(b => !inc.includes(b)), n = inc.length;
+    const blbl = !narrowed ? 'все книги · ' + L.length : n ? 'книги: ' + n + ' из ' + L.length : 'книги не выбраны';
+    const bookTip = off.length ? 'сняты: ' + off.map(b => bookName(b.id)).join(', ') : narrowed ? 'действует сохранённый выбор книг' : 'все книги юрлица, HTM входит';
     const hf = K.filter, ports = (hf.portsOff || []).filter(Boolean);
     const head = [hf.entity && entityName(hf.entity), hf.desk, hf.ccy && 'валюта ' + hf.ccy, hf.books && hf.books.length && (hf.books.length === 1 ? bookName(hf.books[0]) : hf.books.length + ' книг'), ports.length && 'без ' + ports.map(portName).join(', ')].filter(Boolean);
     sb.innerHTML = '<span class="lb">Книги ОВП:</span>' +
       '<span class="k-chip' + (EN ? ' on' : '') + '" data-c16="entity">' + esc(EN ? entityName(EN) : 'все юрлица') + ' ▾</span>' +
       (types.length ? '<span class="k-chip' + (TY ? ' on' : '') + '" data-c16="type" title="тип книги из настроек книг; «выведен» — в настройках не задан, выводится по облигациям периода">' + esc(TY ? 'тип: ' + TY : 'все типы книг') + ' ▾</span>' : '') +
-      '<span class="k-chip' + (off.length ? ' on' : '') + '" data-c16="books" title="' + esc(off.length ? 'сняты: ' + off.map(b => bookName(b.id)).join(', ') : 'все книги юрлица, HTM входит') + '">' + esc(blbl) + ' ▾</span>' +
+      '<span class="k-chip' + (narrowed ? ' on' : '') + '" data-c16="books" title="' + esc(bookTip) + '">' + esc(blbl) + ' ▾</span>' +
       '<span class="k-note" data-c16-note><b>Фильтр шапки здесь не действует</b>' + (head.length ? ' (в шапке: ' + esc(head.join(' · ')) + ')' : '') +
       ': ОВП считается по книгам целиком, портфели' + (ports.length ? ' (' + esc(ports.map(portName).join(', ')) + ')' : '') + ' не исключаются — свой выбор книг экрана.</span>';
     sb.querySelectorAll('[data-c16]').forEach(ch => ch.onclick = ev => {
@@ -301,7 +272,7 @@
         return;
       }
       const reopen = () => { const c = document.querySelector('[data-c16=books]'); if (c) c.click(); };
-      const items = L.map(b => { const m = bookMeta(b.id), t = [b.id, m.desk && m.desk !== '—' ? m.desk : '', m.type && m.type !== '—' ? m.type + (m.typeDerived ? ' (выведен)' : '') : '', EN || !b.entity ? '' : entityName(b.entity), m.ocpOnly ? 'только ОВП' : ''].filter(Boolean); return { v: b.id, t: bookName(b.id), sub: t.join(' · '), multi: true }; });
+      const items = L.map(b => { const t = [b.id, b.desk && b.desk !== '—' ? b.desk : '', b.type && b.type !== '—' ? b.type + (b.typeDerived ? ' (выведен)' : '') : '', EN || !b.entity ? '' : entityName(b.entity), b.ocpOnly ? 'только ОВП' : ''].filter(Boolean); return { v: b.id, t: bookName(b.id), sub: t.join(' · '), multi: true }; });
       const cur = () => new Set(inc.map(b => b.id));
       K.menu(ch, items, inc.map(b => b.id), v => { const c = cur(); if (c.has(v)) c.delete(v); else c.add(v); choose(L, c); }, 'c16-books',
         Object.assign(menuOpt, { reopen, all: ids => choose(L, new Set([...cur(), ...ids])), none: ids => { const c = cur(); ids.forEach(b => c.delete(b)); choose(L, c); } }));
@@ -432,10 +403,10 @@
       loadTableDay(want).then(() => { if (ON === want) render(); });
       return;
     }
-    const ents = entsOf(); EN = SEL.entity && ents.includes(SEL.entity) ? SEL.entity : null;
-    TY = SEL.type && typesOf(EN).includes(SEL.type) ? SEL.type : null;  // как юрлицо: нет в ответе — все (не сохраняется)
-    migrateSel(d);
-    SF = scopeFilter();
+    const lines = days.flatMap(day => day.lines || []);
+    selectionScope = K.c16ResolveScope(SEL, lines, H.books);
+    if (migrateSel(d)) selectionScope = K.c16ResolveScope(SEL, lines, H.books);
+    const SF = selectionScope.filter;
     const ok = usable(d), T = ok ? slice(d) : { by: {}, rows: [], notes: [], partial: false, ccys: [] };
     const C = T.ccys;
     const EMPTY = '<div class="k-empty">' + (!ok ? 'ОВП за ' + f.date(d.date) + ' нет: ' + esc(d.reason || NO_OCP[d.state] || 'прогон до публикуемой ОВП') : !SF ? 'Не выбрано ни одной книги' : 'Нет валютной позиции') + '</div>';

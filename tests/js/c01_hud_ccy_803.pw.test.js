@@ -22,9 +22,11 @@ const probe = pg => pg.evaluate(() => {
   const base = box.querySelector('.k-kpis'), baseCards = [...base.children], baseH = base.getBoundingClientRect().height;
   const baseRows = baseCards.map(c => c.querySelectorAll('.k-kb tr').length);
   const net = g.querySelector('[data-net-carry]'), overX = el => el.scrollWidth - el.clientWidth;
+  const fx = g.querySelector('.k-fxk .v');
   const out = {
     grid: g.getBoundingClientRect().height, baseGrid: baseH,
     netOver: Math.max(...Array.from(net.querySelectorAll('.l, .s, .s td.c'), overX)),
+    fxOver: overX(fx),
     fit: cards.map((c, i) => ({ id: c.dataset.fit || '', rows: c.querySelectorAll('.k-kb tr').length, baseRows: baseRows[i],
       count: c.dataset.fit ? count(c.dataset.fit === 'dv01' ? 'dv01' : 'mv') : null, over: c.scrollHeight - c.clientHeight, top: Math.round(c.getBoundingClientRect().top), h: c.getBoundingClientRect().height,
       more: (c.querySelector('.s') || {}).innerText && /\+\d/.test(c.querySelector('.s').innerText) })),
@@ -104,13 +106,14 @@ test('C01 HUD: one more currency would not fit (the fit is the maximum), where t
 test('C01 HUD: narrow windows keep the row height too (rows wrap), no overflow', { skip }, async () => {
   const browser = await pw.chromium.launch();
   try {
-    for (const width of [1000, 760, 420, 390]) {
+    for (const width of [1150, 1000, 760, 420, 390]) {
       const { ctx, pg, errors } = await open(browser, width);
       try {
         const r = await probe(pg);
         assert.ok(Math.abs(r.grid - r.baseGrid) < 1, width + ': высота шапки не выросла: ' + r.grid + ' против ' + r.baseGrid);
         for (const c of r.fit) assert.ok(c.over <= 1, width + ': без обрезки: ' + JSON.stringify(c));
         assert.ok(r.netOver <= 1, width + ': заголовок и суммы нетто-кэрри помещаются');
+        assert.ok(r.fxOver <= 1, width + ': все колонки ОВП помещаются: ' + r.fxOver);
         for (const c of FIT(r)) assert.ok(c.rows >= 3 || c.count < 3, width + ': не меньше трёх строк: ' + JSON.stringify(c));
         assert.deepStrictEqual(errors, []);
       } finally { await ctx.close(); }
