@@ -335,7 +335,7 @@ ta('C16: свой выбор книг (TDM#533): фильтр шапки не д
   assert.ok(one.K.ocpScope(SRV.days[3].lines, {}).notes.includes('фильтр портфелей к ОВП по книгам не применяется'));
 });
 
-ta('C16: часть отчёта по юрлицу без книг (books: []) — не теряется из-за снятых книг вне ответа и другого юрлица; под выбором — названа (ревью #538)', async () => {
+ta('C16: часть отчёта по юрлицу без книг (books: []) — входит без сужения, под выбором книг исключена и названа (ревью #538)', async () => {
   // SRV + остаток юрлица BANK без книг (как rules/ocp.py при пустом books_at) и книга NEWBK без справочника
   const s = JSON.parse(JSON.stringify(SRV));
   s.days[3].lines.push(L('BANK', null, [], 'USD', 3e6), L('BANK', 'NEWBK', ['NEWBK'], 'USD', 1e6));
@@ -351,11 +351,14 @@ ta('C16: часть отчёта по юрлицу без книг (books: []) �
   let html = gone.html();
   assert.ok(html.includes('data-ocp-row="BANK"') && usd(gone) === '+14.0' && html.includes('все книги · 6') && !html.includes('не вся'), html);
   near(Object.fromEntries(gone.chart().series.map(z => [z.name, z.data])).USD[2], 14, 'линия и столбец — с частью без книг');
-  // B: снята книга другого юрлица — у выбранного юрлица часть без книг на месте
-  const other = page16({ srv: s, store: { [KEY]: { entity: 'BANK', off: ['AM-BOND'] } } });
+  // B: старая настройка только с off мигрирует по всем книгам, даже когда открыто другое юрлицо.
+  const legacy = { [KEY]: { entity: 'BANK', off: ['AM-BOND'] } };
+  const other = page16({ srv: s, store: legacy });
   await settle();
   html = other.html();
-  assert.ok(html.includes('data-ocp-row="BANK"') && html.includes('все книги · 2') && !html.includes('не вся'), html);
+  assert.ok(legacy[KEY].on.includes('FXB') && !legacy[KEY].on.includes('AM-BOND'));
+  assert.ok(!html.includes('data-ocp-row="BANK"') && html.includes('книги: 1 из 2') && html.includes('под выбором книг — не вся'), html);
+  near(Number(usd(other)), 10, 'USD остаётся только по явно выбранной книге FXB');
   // выбор книг юрлица действительно сужен — часть без книг не входит и названа («под выбором книг — не вся»)
   // (OLD — книга только старого дня: выбрана явно, TDM#604; без этого при суженном выборе она снята)
   const part = page16({ srv: s, store: { [KEY]: { entity: 'BANK', off: ['FXB'], on: ['OLD'] } } });

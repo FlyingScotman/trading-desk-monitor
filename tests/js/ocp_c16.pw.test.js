@@ -58,30 +58,139 @@ const WHY = { dataset: 'ocp', name: 'ОВП', on: AS_OF, adapter: 'ok synthetic'
   files: { total: 0, by_status: {}, status_text: {}, later: { total: 0, by_status: {}, first_date: null } }, latest: null,
   unread: { ignored: 0, too_old: 0 }, lookback_days: 35, folders: { count: 1, scanned: 1, missing: 0 }, settings_link: false, last_scan: null };
 
-async function open(browser, { width = 1366, theme = 'dark', state = null, hist = {}, store = {} } = {}) {
+async function open(browser, { width = 1366, theme = 'dark', state = null, hist = {}, store = {}, hud = false, runBooks = {} } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1 }), pg = await ctx.newPage(), errors = [], calls = [];
-  await ctx.addInitScript(([t, st]) => { try { localStorage.clear(); localStorage.setItem('concepts-theme', t); Object.entries(st).forEach(([k, v]) => localStorage.setItem(k, v)); } catch (e) { } }, [theme, store]);
-  pg.on('pageerror', e => errors.push('pageerror: ' + e.message));
-  pg.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push('console: ' + m.text()); });
-  await pg.route('**/*', async route => {
+  await pg.addInitScript(([t, st]) => { try { localStorage.clear(); localStorage.setItem('concepts-theme', t); Object.entries(st).forEach(([k, v]) => localStorage.setItem(k, v)); } catch (e) { } }, [theme, store]);
+  function watch(page) {
+    page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+    page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push('console: ' + m.text()); });
+  }
+  watch(pg);
+  ctx.on('page', watch);
+  const series = history(state, hist);
+  const run = JSON.parse(RUN);
+  Object.assign(run.BOOKS, runBooks);
+  if (hud) {
+    const day = series.days.at(-1);
+    run.source.runId = day.runId;
+    run.FX = Object.fromEntries(Object.entries(day.fx).map(([c, x]) => [c, x.market]));
+    run.OCP = { state: day.state, basis: day.basis, byBook: day.lines, books: series.books,
+      byCcy: Object.fromEntries(Object.entries(day.reportFx).map(([c, rate]) => [c, { rate }])) };
+  }
+  await ctx.route('**/*', async route => {
     const u = new URL(route.request().url()), json = o => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(o) });
     if (u.origin !== ORIGIN) return route.abort();
-    if (u.pathname === '/concepts-run.js') return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.CONCEPTS_RUN = ' + RUN + ';' });
+    if (u.pathname === '/concepts-run.js') return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.CONCEPTS_RUN = ' + JSON.stringify(run) + ';' });
     if (u.pathname === '/concepts-data.js') return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.DESK_EXTRAS = { notes: [] };' });
     if (u.pathname === '/api/v1/auth/state') return json({ enabled: false, user: null });
     if (u.pathname.startsWith('/api/v1/history/ocp') || u.pathname.startsWith('/api/v1/inbox/datasets/')) calls.push(u.pathname + u.search);
-    if (u.pathname === '/api/v1/history/ocp') return json(history(state, hist));
+    if (u.pathname === '/api/v1/history/ocp') return json(series);
     if (u.pathname === '/api/v1/inbox/datasets/ocp') return json(WHY);
     if (u.pathname.startsWith('/api/')) return route.fulfill({ status: 404, contentType: 'application/json', body: '{"detail":"нет в тесте"}' });
     const f = path.join(ROOT, decodeURIComponent(u.pathname));
     if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) return route.fulfill({ status: 404, body: '' });
     return route.fulfill({ status: 200, contentType: TYPES[path.extname(f)] || 'application/octet-stream', body: fs.readFileSync(f) });
   });
-  await pg.goto(ORIGIN + '/concepts/c16-ocp.html');
-  await pg.waitForSelector('[data-ocp-total]');
+  await pg.goto(ORIGIN + '/concepts/' + (hud ? 'c01-cockpit.html?run_id=' + run.source.runId : 'c16-ocp.html'));
+  await pg.waitForSelector(hud ? '#hud .k-fxm tfoot' : '[data-ocp-total]');
   await pg.waitForTimeout(300);
   return { pg, ctx, errors, calls };
 }
+
+test('C01 and C12 HUD use the C16 book selection and show net OCP in USD (TDM#689)', { skip: !pw && 'нет Playwright', timeout: 60000 }, async () => {
+  const browser = await pw.chromium.launch();
+  try {
+    const { pg, ctx, errors } = await open(browser, { hud: true, hist: { chf: true }, store: {
+      'concepts-repr': 'CNY', 'concepts-filter': JSON.stringify({ books: ['FXB'], ccy: 'USD' })
+    } });
+    try {
+      const cockpit = pg.locator('#hud .k-fxk'), foot = '.k-fxk tfoot td:last-child';
+      assert.equal(await pg.evaluate(() => KIT.repr), 'CNY');
+      assert.deepEqual(await cockpit.locator('thead th').allTextContents(), ['Валюта', 'В вал., mm', 'Экв., mm $']);
+      assert.equal(await pg.locator(foot).innerText(), '(9.0)', 'до настройки действует фильтр шапки');
+      assert.equal(await cockpit.locator('.k-ocpbooks').count(), 0);
+
+      const risk = pg.locator('#hud .k-kpi').filter({ has: pg.getByText('DV01 RUB', { exact: true }) });
+      assert.deepEqual(await risk.locator('.k-kb td.c').allTextContents(), ['RUONIA', 'КС', 'базис ОФЗ']);
+      const basis = risk.locator('.k-kb tr.sep td').first();
+      assert.equal(await basis.evaluate(el => getComputedStyle(el).borderTopWidth), '1px');
+      assert.equal(await pg.locator('#hud').getByText('спред к КБД', { exact: true }).count(), 0);
+      const sum = await pg.evaluate(() => KIT.f.dv(MOCK.sum(KIT.list(), p => (p.dv01ByCurve['RUB RUONIA'] || 0) + (p.dv01ByCurve['RUB KEY'] || 0))));
+      assert.equal(await risk.locator('.v .dr').innerText(), sum);
+      await risk.locator('.v .dr').click();
+      await pg.getByText('DV01 RUB (ставки)', { exact: false }).last().waitFor();
+
+      const link = cockpit.getByRole('link', { name: 'подробно (C16) →' });
+      assert.equal(await link.getAttribute('href'), 'c16-ocp.html?run_id=' + await pg.evaluate(() => MOCK.run.id));
+      const c16 = await ctx.newPage();
+      await c16.goto(await link.evaluate(a => a.href));
+      const total = c16.locator('[data-ocp-total] .v span').first();
+      await total.waitFor();
+      const waitTotal = (page, value) => page.waitForFunction(([selector, v]) => document.querySelector(selector)?.textContent === v, [foot, value]);
+      await waitTotal(pg, await total.textContent());
+      assert.match(await cockpit.locator('.k-ocpbooks [title]').getAttribute('title'), /Фильтр шапки к ОВП не применяется/);
+      assert.match(await cockpit.locator('tfoot [title]').getAttribute('title'), /CHF/);
+      assert.equal(await cockpit.locator('tbody tr').filter({ hasText: 'CHF' }).locator('td').last().innerText(), '—');
+
+      const terminal = await ctx.newPage();
+      await terminal.goto(ORIGIN + '/concepts/c12-terminal.html');
+      await waitTotal(terminal, await total.textContent());
+      assert.equal(await terminal.locator('.k-fxk .k-ocpbooks').innerText(), 'книги C16');
+      await c16.locator('[data-c16="books"]').click();
+      await c16.getByRole('button', { name: 'снять', exact: true }).click();
+      for (const page of [pg, terminal]) {
+        await page.locator('.k-fxk .v').getByText('книги не выбраны').waitFor();
+        assert.equal(await page.locator(foot).count(), 0);
+      }
+      assert.deepEqual(errors, []);
+    } finally { await ctx.close(); }
+  } finally { await browser.close(); }
+});
+
+test('HUD and C16 keep selected books after a run change and keep an entity with no OCP', { skip: !pw && 'нет Playwright', timeout: 60000 }, async () => {
+  const browser = await pw.chromium.launch();
+  try {
+    const key = 'tdm.view.v1:c16:books';
+    const selection = { entity: 'TEST-A', on: ['A1'], off: ['A2'] };
+    const runBooks = { A1: { entity: 'TEST-A' }, A5: { entity: 'TEST-A' }, B1: { entity: 'TEST-B' } };
+    const lines = [
+      { entity: 'TEST-A', book: 'A1', books: ['A1'], ccy: 'USD', amount: 1e6, source: 'derived' },
+      { entity: 'TEST-A', book: 'A5', books: ['A5'], ccy: 'USD', amount: 5e6, source: 'derived' },
+      { entity: 'TEST-A', book: null, books: [], ccy: 'USD', amount: 50e6, source: 'report' },
+    ];
+    const { pg, ctx, errors } = await open(browser, { hud: true, hist: { lines: () => lines }, runBooks, store: { [key]: JSON.stringify(selection) } });
+    try {
+      const hud = pg.locator('#hud .k-fxk'), link = hud.getByRole('link', { name: 'подробно (C16) →' });
+      assert.equal(await hud.locator('tfoot td').last().innerText(), '+1.0');
+      const c16 = await ctx.newPage();
+      await c16.goto(await link.evaluate(a => a.href));
+      assert.equal(await c16.locator('[data-ocp-total] .v span').first().innerText(), '+1.0');
+      assert.deepEqual(await c16.locator('[data-ocp-row]').evaluateAll(rows => rows.map(r => r.dataset.ocpRow)), ['A1']);
+      await hud.locator('tbody .dr').click();
+      assert.match(await pg.locator('.k-drawer .t').innerText(), /ОВП USD \(книги C16\)/);
+      await pg.keyboard.press('Escape');
+
+      const entity = c16.locator('[data-c16="entity"]');
+      await entity.click();
+      await c16.locator('.mi').filter({ hasText: 'TEST-B' }).click();
+      await c16.reload();
+      await c16.getByText('Нет валютной позиции', { exact: true }).first().waitFor();
+      assert.match(await entity.innerText(), /TEST-B/);
+      assert.equal(await c16.locator('[data-ocp-total]').count(), 0);
+      await hud.getByText('открытых позиций нет').waitFor();
+      assert.match(await hud.locator('.k-ocpbooks [title]').getAttribute('title'), /TEST-B/);
+      assert.equal(await hud.locator('tfoot').count(), 0);
+      assert.deepEqual(await c16.evaluate(k => JSON.parse(localStorage.getItem(k)), key), { ...selection, entity: 'TEST-B' });
+
+      await c16.goto(ORIGIN + '/concepts/c16-ocp.html?demo=1');
+      await c16.locator('[data-ocp-total]').waitFor();
+      assert.match(await entity.innerText(), /все юрлица/);
+      await c16.goto(ORIGIN + '/concepts/c01-cockpit.html?demo=1');
+      await c16.locator('#hud .k-fxk tfoot').waitFor();
+      assert.deepEqual(errors, []);
+    } finally { await ctx.close(); }
+  } finally { await browser.close(); }
+});
 
 test('C16 on a run: days of another methodology and a line with the derivatives in the report are named (TDM#567)', { skip: pw ? false : 'нет Playwright', timeout: 120000 }, async () => {
   const browser = await pw.chromium.launch();
