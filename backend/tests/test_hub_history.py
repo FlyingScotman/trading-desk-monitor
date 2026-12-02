@@ -19,6 +19,7 @@ from test_market_history import DATE, FIX, FLOATER, OFZ, fixture_cache, rows
 
 from desk import autopilot, cli, dayrun, store
 from desk.api import create_app
+from desk.api import market_history as mh
 from desk.marketdata import hubhistory
 from desk.marketdata.hub import (
     NO_HISTORY_API,
@@ -336,6 +337,7 @@ def test_market_endpoint(desk_on_api):
     assert m["marketDate"] == DATE and m["notes"] == []
     assert m["periods"] == {"1D": "2026-10-14", "1W": "2026-10-08", "1M": "2026-09-15", "3M": "2026-07-15",
                             "YTD": "2025-12-31"}
+    assert m["periodOrder"] == list(m["periods"]) and "vsRequested" not in m
     ofz = m["bonds"][OFZ]
     assert len(ofz["y"]) == 5 and all(v is not None for v in ofz["y"] + ofz["p"])
     assert set(m["indices"]) == {"КС", "RUONIA", "RUSFAR", "RUSFAR CNY", "CPI г/г"}
@@ -345,6 +347,7 @@ def test_market_endpoint(desk_on_api):
     assert set(m["fx"]) == {"USD", "EUR", "CNY"} and m["fx"]["CNY"]["moexTom"] is not None
     cv = m["curves"]
     assert {"RUB RUONIA", "RUB KEY", "OFZ"} <= set(cv)
+    assert {curve["measure"] for curve in cv.values()} == {"par_quote"}
     ruo = cv["RUB RUONIA"]
     assert ruo["days"]["asOf"] == DATE and len(ruo["pts"]["asOf"]) == 11
     assert ruo["pts"]["asOf"][0] is None and ruo["pts"]["asOf"][2] is not None  # 1M: shorter than the 3M quote
@@ -353,6 +356,68 @@ def test_market_endpoint(desk_on_api):
     assert cv["OFZ"]["pts"]["1M"] is not None
     tag = r.headers["etag"]
     assert desk_on_api.get("/api/v1/history/market?run_id=1", headers={"If-None-Match": tag}).status_code == 304
+
+
+def test_market_endpoint_custom_period_reuses_cached_curve_days(desk_on_api, monkeypatch):
+    path = "/api/v1/history/market?run_id=1"
+    monkeypatch.setattr(mh, "_CACHE", {})
+    monkeypatch.setattr(mh, "_CURVE_DAYS_CACHE", {})
+    calls = []
+    curve_days = mh.curve_days
+
+    def counted(con, d):
+        assert not mh._CURVE_DAYS_LOCK.locked()
+        calls.append(d)
+        return curve_days(con, d)
+
+    monkeypatch.setattr(mh, "curve_days", counted)
+    original_response = desk_on_api.get(path)
+    original = original_response.json()
+    assert original["crosses"] and original["fx"] and original["indices"] and original["curves"] and original["bonds"]
+    for requested, effective, preset in (("2026-09-15", "2026-09-15", "1M"), ("2026-10-11", "2026-10-09", None)):
+        r = desk_on_api.get(f"{path}&vs={requested}")
+        assert r.status_code == 200 and r.headers["etag"] != original_response.headers["etag"]
+        m = r.json()
+        assert m.pop("vsRequested") == requested
+        assert m["periodOrder"].pop() == "vs"
+        assert m["periods"].pop("vs") == effective
+        i = m["periodOrder"].index(preset) if preset else None
+        for section, fields in (("bonds", ("y", "p")), ("indices", ("chgBp",)), ("fx", ("chgPct",)),
+                                ("crosses", ("chgPct",))):
+            for entry in m[section].values():
+                for field in fields:
+                    value = entry[field].pop()
+                    if i is not None:
+                        assert value == entry[field][i]
+        for curve in m["curves"].values():
+            for field in ("days", "sources", "pts"):
+                value = curve[field].pop("vs")
+                if preset:
+                    assert value == curve[field][preset]
+        assert m == original
+    assert calls == [date.fromisoformat(DATE)]
+    assert desk_on_api.get(path).content == original_response.content
+
+
+def test_market_endpoint_caps_comparison_at_latest_market_day(desk_on_api):
+    path = "/api/v1/history/market"
+    run_day = date.fromisoformat(DATE)
+    next_day = run_day + timedelta(days=1)
+    r = desk_on_api.get(path, params={"run_id": 1, "vs": next_day.isoformat()})
+    assert r.status_code == 422 and f"позже даты прогона {DATE}" in r.json()["message"]
+
+    # Leave the run date in place, but make the most recent market day one day earlier.
+    prior = run_day - timedelta(days=1)
+    with store.connect(desk_on_api.app.state.store_url) as con:
+        con.execute("DELETE FROM md_hub_bond WHERE trade_date = %s", (run_day,))
+        con.execute("DELETE FROM md_bond_eod WHERE business_date = %s", (run_day,))
+    r = desk_on_api.get(path, params={"run_id": 1, "vs": DATE})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["vsRequested"] == DATE
+    assert data["periods"]["vs"] == data["marketDate"] == prior.isoformat()
+    same = desk_on_api.get(path, params={"run_id": 1, "vs": prior.isoformat()})
+    assert same.status_code == 200 and same.json()["periods"]["vs"] == prior.isoformat()
 
 
 def test_market_endpoint_ruonia_lag_and_mid_only_curves(hub, tmp_path, store_url):

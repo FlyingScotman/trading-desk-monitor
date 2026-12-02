@@ -32,6 +32,7 @@ import json
 import math
 from collections import defaultdict
 from datetime import date, timedelta
+from threading import Lock
 from typing import Annotated, Any
 
 import psycopg
@@ -46,7 +47,7 @@ from ..marketdata.history import kbd
 from ..marketdata.history import latest_market_day as latest_day
 from ..marketdata.market_analytics import recalculate
 from . import runs
-from .app import db, run_missing
+from .app import ApiError, db, run_missing
 
 PERIODS = ("1D", "1W", "1M", "3M", "YTD")
 INDICES = (("КС", "KEY_RATE"), ("RUONIA", "RUONIA"), ("RUSFAR", "RUSFAR"), ("RUSFAR CNY", "RUSFARCNY"),
@@ -75,11 +76,15 @@ def _months_back(d: date, n: int) -> date:
     return date(y, m, min(d.day, last))
 
 
+def period_targets(d: date) -> dict[str, date]:
+    """Calendar dates requested by the comparison presets."""
+    return {"1D": d - timedelta(days=1), "1W": d - timedelta(days=7), "1M": _months_back(d, 1),
+            "3M": _months_back(d, 3), "YTD": date(d.year - 1, 12, 31)}
+
+
 def period_days(con, d: date) -> dict[str, date | None]:
-    """The market days the periods start on (``PERIODS``)."""
-    targets = {"1D": d - timedelta(days=1), "1W": d - timedelta(days=7), "1M": _months_back(d, 1),
-               "3M": _months_back(d, 3), "YTD": date(d.year - 1, 12, 31)}
-    return {k: latest_day(con, t) for k, t in targets.items()}
+    """The market days the periods start on."""
+    return {k: latest_day(con, t) for k, t in period_targets(d).items()}
 
 
 def _r(v: float | None, n: int) -> float | None:
@@ -99,8 +104,8 @@ def bond_changes(con, d: date, starts: dict[str, date | None]) -> dict[str, dict
     out = {}
     for secid, (y, p, flagged) in by[d].items():
         ys, ps = [], []
-        for k in PERIODS:
-            o = by.get(starts[k]) if starts[k] is not None else None
+        for day in starts.values():
+            o = by.get(day) if day is not None else None
             y0, p0, flagged0 = (o or {}).get(secid, (None, None, False))
             ys.append(_r((y - y0) * 100, 1) if y is not None and y0 is not None and flagged == flagged0 else None)
             ps.append(_r(p - p0, 3) if p is not None and p0 is not None else None)
@@ -176,8 +181,8 @@ def indices(con, d: date, starts: dict[str, date | None]) -> dict[str, dict[str,
         v = _at(s, d)
         last = next((x for x, _ in reversed(s) if x <= d), None)
         out[name] = {"value": _r(v, 4), "date": last and last.isoformat(),
-                     "chgBp": [_r((v - o) * 100, 1) if v is not None and (o := _at(s, starts[k])) is not None
-                               else None for k in PERIODS],
+                     "chgBp": [_r((v - o) * 100, 1) if v is not None and (o := _at(s, day)) is not None
+                               else None for day in starts.values()],
                      "series": [[x.isoformat(), _r(y, 4)] for x, y in s if x > d - timedelta(days=366)]}
         if name == "CPI г/г":
             out[name]["source"] = yoy_src
@@ -216,8 +221,8 @@ def crosses(con, d: date, starts: dict[str, date | None]) -> dict[str, dict[str,
         last = next((x for x, _ in reversed(s) if x <= d), None)
         out[pair] = {"value": _r(v, 6), "date": last and last.isoformat(), "kind": kind,
                      "label": CROSS_LABELS.get(kind, kind),
-                     "chgPct": [_r((v / o - 1) * 100, 3) if v is not None and (o := _at(s, starts[k])) else None
-                                for k in PERIODS],
+                     "chgPct": [_r((v / o - 1) * 100, 3) if v is not None and (o := _at(s, day)) else None
+                                for day in starts.values()],
                      "kinds": {k: _r(_at(x, d), 6) for k, x in kinds.items()},
                      "series": [[x.isoformat(), _r(y, 6)] for x, y in s if x > d - timedelta(days=366)]}
     return out
@@ -239,8 +244,8 @@ def fx(con, d: date, starts: dict[str, date | None]) -> dict[str, dict[str, Any]
         v = _at(s, d)
         if v is None and c not in moex:
             continue
-        out[c] = {"cbr": _r(v, 4), "chgPct": [_r((v / o - 1) * 100, 3) if v is not None and (o := _at(s, starts[k]))
-                                              else None for k in PERIODS],
+        out[c] = {"cbr": _r(v, 4), "chgPct": [_r((v / o - 1) * 100, 3) if v is not None and (o := _at(s, day))
+                                              else None for day in starts.values()],
                   "moexTom": _r(moex[c][1], 4) if c in moex else None,
                   "moexDate": moex[c][0].isoformat() if c in moex else None}
     return out
@@ -270,7 +275,12 @@ def interp(points: list[tuple[float, float]], t: float) -> float | None:
     return y0 + (y1 - y0) * (t - x0) / (x1 - x0)
 
 
-def curve_days(con, d: date) -> tuple[dict[str, dict[date, list[tuple[float, float]]]], dict[tuple[str, date], str]]:
+CurveDays = tuple[dict[str, dict[date, list[tuple[float, float]]]], dict[tuple[str, date], str]]
+_CURVE_DAYS_CACHE: dict[tuple[date, tuple], CurveDays] = {}
+_CURVE_DAYS_LOCK = Lock()
+
+
+def curve_days(con, d: date) -> CurveDays:
     """dataset -> day -> [(years, mid %)] of the chosen source, the last ``SERIES_DAYS`` up to ``d``; and per
     (dataset, day) the source chosen, ``"<source>"`` or ``"<source>, mid"`` for a mid-only quote set (the hub's
     end-of-day OTC sets are mid-only, ~19:00; andromeda's history is older)."""
@@ -298,7 +308,22 @@ def curve_days(con, d: date) -> tuple[dict[str, dict[date, list[tuple[float, flo
     return out, {k: v[2] for k, v in best.items()}
 
 
-def curves(con, d: date, starts: dict[str, date | None]) -> dict[str, dict[str, Any]]:
+def _cached_curve_days(con, d: date, data_version: tuple) -> CurveDays:
+    key = (d, data_version)
+    with _CURVE_DAYS_LOCK:
+        if (cached := _CURVE_DAYS_CACHE.get(key)) is not None:
+            return cached
+    result = curve_days(con, d)
+    with _CURVE_DAYS_LOCK:
+        if (cached := _CURVE_DAYS_CACHE.get(key)) is not None:
+            return cached
+        if len(_CURVE_DAYS_CACHE) >= 16:
+            _CURVE_DAYS_CACHE.pop(next(iter(_CURVE_DAYS_CACHE)))
+        _CURVE_DAYS_CACHE[key] = result
+        return result
+
+
+def curves(con, d: date, starts: dict[str, date | None], data_version: tuple) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
 
     def entry(name: str, by_day: dict[date, Any], at: Any, src: dict[date, str] | None = None) -> None:
@@ -312,15 +337,16 @@ def curves(con, d: date, starts: dict[str, date | None]) -> dict[str, dict[str, 
             i = bisect.bisect_right(days, x)
             return days[i - 1] if i else None
 
-        when = {"asOf": on(d), **{k: on(starts[k]) for k in PERIODS}}
+        when = {"asOf": on(d), **{k: on(day) for k, day in starts.items()}}
         out[name] = {"days": {k: v and v.isoformat() for k, v in when.items()},
                      "sources": {k: (src or {}).get(v) for k, v in when.items()},
                      "pts": {k: [_r(at(by_day[v], t), 4) for t in RISK_PILLARS] if v else None
                              for k, v in when.items()},
                      "series": {"dates": [x.isoformat() for x in days],
-                                **{f"{t:g}Y": [_r(at(by_day[x], t), 4) for x in days] for t in SERIES_TENORS}}}
+                                **{f"{t:g}Y": [_r(at(by_day[x], t), 4) for x in days] for t in SERIES_TENORS}},
+                     "measure": "par_quote"}
 
-    days, chosen = curve_days(con, d)
+    days, chosen = _cached_curve_days(con, d, data_version)
     for ds, by_day in days.items():
         entry(CURVE_IDS.get(ds, ds), by_day, interp, {day: chosen[(ds, day)] for day in by_day})
         if proxy.is_proxy(ds) and CURVE_IDS.get(ds, ds) in out:  # government par yields, not OIS: display only
@@ -333,8 +359,8 @@ def curves(con, d: date, starts: dict[str, date | None]) -> dict[str, dict[str, 
     return out
 
 
-_CACHE: dict[tuple, dict[str, Any]] = {}
-"""(run id, the history's version) -> ``market``: a page reload costs two small queries, not the curves' days."""
+_CACHE: dict[tuple[int, tuple, date | None], dict[str, Any]] = {}
+"""Market response per run, history version and requested comparison date."""
 
 
 def version(con) -> tuple:
@@ -347,22 +373,33 @@ def version(con) -> tuple:
     return tuple(r.values()) if isinstance(r, dict) else tuple(r)
 
 
-def market(con, run: dict[str, Any]) -> dict[str, Any]:
-    key = (run["run_id"], version(con))
-    if key not in _CACHE:
-        if len(_CACHE) > 16:
-            _CACHE.clear()
-        _CACHE[key] = _market(con, run)
-    return _CACHE[key]
+def market(con, run: dict[str, Any], vs: date | None = None) -> dict[str, Any]:
+    as_of = run["business_date"]
+    if vs is not None and vs > as_of:
+        raise ApiError(422, "invalid_parameter", f"vs: дата сравнения {vs} позже даты прогона {as_of}")
+    data_version = version(con)
+    key = (run["run_id"], data_version, vs)
+    if (cached := _CACHE.get(key)) is not None:
+        return cached
+    result = _market(con, run, vs, data_version)
+    if len(_CACHE) > 16:
+        _CACHE.clear()
+    _CACHE[key] = result
+    return result
 
 
-def _market(con, run: dict[str, Any]) -> dict[str, Any]:
+def _market(con, run: dict[str, Any], vs: date | None, data_version: tuple) -> dict[str, Any]:
     as_of = run["business_date"]
     d = latest_day(con, as_of)
     if d is None:
-        return {"runId": run["run_id"], "asOf": as_of.isoformat(), "marketDate": None, "periods": {}, "bonds": {},
-                "indices": {}, "fx": {}, "curves": {}, "notes": ["рыночной истории нет"]}
+        empty = {"runId": run["run_id"], "asOf": as_of.isoformat(), "marketDate": None, "periods": {}, "bonds": {},
+                 "indices": {}, "fx": {}, "curves": {}, "notes": ["рыночной истории нет"]}
+        if vs is not None:
+            empty.update(periods={"vs": None}, periodOrder=["vs"], vsRequested=vs.isoformat(), crosses={})
+        return empty
     starts = period_days(con, d)
+    if vs is not None:
+        starts["vs"] = latest_day(con, min(vs, d))
     st = con.execute("SELECT code, reason FROM md_hub_state").fetchone()
     notes = []
     if st is None or st["code"] != "ok":
@@ -376,11 +413,15 @@ def _market(con, run: dict[str, Any]) -> dict[str, Any]:
         ruo["lag"] = True
         notes.append(f"RUONIA за {d:%d.%m.%Y} ещё не опубликована (ЦБ публикует её на следующий рабочий день):"
                      f" показана за {date.fromisoformat(ruo['date']):%d.%m.%Y}")
-    return {"runId": run["run_id"], "asOf": as_of.isoformat(), "marketDate": d.isoformat(),
-            "periods": {k: v and v.isoformat() for k, v in starts.items()}, "periodOrder": list(PERIODS),
+    result = {"runId": run["run_id"], "asOf": as_of.isoformat(), "marketDate": d.isoformat(),
+            "periods": {k: v and v.isoformat() for k, v in starts.items()}, "periodOrder": list(starts),
             "pillars": list(RISK_PILLARS), "bonds": bond_changes(con, d, starts), "indices": ind,
-            "fx": fx(con, d, starts), "crosses": crosses(con, d, starts), "curves": curves(con, d, starts),
+            "fx": fx(con, d, starts), "crosses": crosses(con, d, starts),
+            "curves": curves(con, d, starts, data_version),
             "notes": notes}
+    if vs is not None:
+        result["vsRequested"] = vs.isoformat()
+    return result
 
 
 # ---- routes (``create_app`` includes ``router``; this module imports ``app``, not the other way round) ----------
@@ -399,12 +440,13 @@ def _json(request: Request, data: dict[str, Any]) -> Response:
 
 
 @router.get("/api/v1/history/market")
-def history_market(con: Con, request: Request, run_id: int | None = None, as_of: date | None = None) -> Response:
+def history_market(con: Con, request: Request, run_id: int | None = None, as_of: date | None = None,
+                   vs: date | None = None) -> Response:
     """The market's changes, indices, FX and curves by date as of the run (``market_history.market``)."""
     run = runs.resolve_run(con, as_of, run_id)
     if run is None:
         raise run_missing(run_id)
-    return _json(request, market(con, run))
+    return _json(request, market(con, run, vs))
 
 
 @router.get("/api/v1/history/status")
