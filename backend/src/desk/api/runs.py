@@ -37,17 +37,37 @@ def risk_notes(run: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def resolve_run(con, as_of: date | None = None, run_id: int | None = None) -> dict[str, Any] | None:
+_DATED_HEADER = ("run_id, business_date, run_type, cut_type, cut_ts, completed_at,"
+                 " lineage->>'logic_version' AS logic")
+
+
+def resolve_run(con, as_of: date | None = None, run_id: int | None = None, *,
+                with_dates: bool = False) -> dict[str, Any] | None:
     """As tdm.assemble.resolve_run: the complete run run_id, else the run shown for as_of, else the newest run shown
-    (``CURRENT_RUNS``, R11: a date's default run, otherwise its intraday run: today's book on the latest cut)."""
+    (``CURRENT_RUNS``, R11: a date's default run, otherwise its intraday run: today's book on the latest cut).
+    With dates, return only the lightweight headers for the anchor and its date picker in one statement."""
     if run_id:
-        return con.execute("SELECT * FROM run WHERE run_id = %s AND status = 'complete'",
-                           (run_id,)).fetchone()
-    if as_of:
-        return con.execute(f"SELECT * FROM run WHERE run_id IN ({CURRENT_RUNS}) AND business_date = %s",
-                           (as_of,)).fetchone()
-    return con.execute(f"SELECT * FROM run WHERE run_id IN ({CURRENT_RUNS})"
-                       " ORDER BY business_date DESC LIMIT 1").fetchone()
+        selection, params = "run_id = %s AND status = 'complete'", (run_id,)
+    elif as_of:
+        selection, params = f"run_id IN ({CURRENT_RUNS}) AND business_date = %s", (as_of,)
+    else:
+        selection, params = f"run_id IN ({CURRENT_RUNS}) ORDER BY business_date DESC LIMIT 1", ()
+    if not with_dates:
+        return con.execute(f"SELECT * FROM run WHERE {selection}", params).fetchone()
+    rows = con.execute(
+        f"WITH anchor AS (SELECT {_DATED_HEADER}, lineage->'market_close' AS market_close,"
+        f" lineage->>'market_business_date' AS market_business_date FROM run WHERE {selection})"
+        " SELECT true AS is_anchor, anchor.* FROM anchor"
+        f" UNION ALL SELECT false, {_DATED_HEADER},"
+        " CASE WHEN cut_type = 'prev_close' THEN lineage->'market_close' END, NULL"
+        f" FROM run WHERE run_id IN ({CURRENT_RUNS})"
+        " AND business_date <= (SELECT business_date FROM anchor)"
+        " ORDER BY is_anchor DESC, business_date DESC", params,
+    ).fetchall()
+    if not rows:
+        return None
+    anchor, *dates = rows
+    return {**anchor, "dates": dates}
 
 
 def run_slice(run: dict[str, Any]) -> dict[str, Any]:
