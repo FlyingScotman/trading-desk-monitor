@@ -380,3 +380,32 @@ table.k-tbl.k-compact { width: auto; font-size: 12px; }
 .k-loading { padding: 10px 14px; border: 1px dashed var(--line-2); border-radius: 6px; }
 .k-load-err { padding: 8px 14px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); }
 .k-load-err a { color: inherit; text-decoration: underline; }
+
+/* Сравнение рыночных дат и кривых (C01, C09). */
+.k-cmp-bar, .k-cv-ctl, .k-cv-meta, .k-cv-controls {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0;
+}
+.k-cmp-bar {
+  padding: 6px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+}
+.k-cmp-bar .k-cmp-date { padding: 3px 6px; min-width: 132px; }
+.k-cmp-bar .k-load-err { padding: 3px 6px; }
+.k-mkt-link { margin-inline-start: auto; }
+.k-mkt-pending { opacity: .65; }
+.k-mkt-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; }
+.k-mkt-strip .k-kpi .v { font-size: 17px; }
+.k-mkt-strip .k-kpi small { color: var(--fg-2); font-size: 12px; }
+.k-mkt-strip .k-mkt-wide { grid-column: span 2; }
+.k-mkt-page, .k-cv, .k-cv-chart { min-width: 0; }
+.k-cv-ctl, .k-cv-meta { padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.k-cv-meta { background: var(--panel-2); color: var(--fg-2); font-size: 11.5px; }
+.k-cv-meta button.k-tag { margin: 0; cursor: pointer; }
+.k-cv-notes { flex-basis: 100%; margin: 0; padding-inline-start: 16px; }
+.k-cv-foot { border-top: 1px solid var(--line); }
+.k-cv-foot > summary, .k-cv-dropped > summary { cursor: pointer; padding: 6px 10px; color: var(--fg-2); }
+.k-cv-foot > summary:hover, .k-cv-dropped > summary:hover { background: var(--hover); }
+.k-cv-drawer { border-top: 1px solid var(--line); padding: 8px 10px; }
+.k-cv-content, .k-cv-inputs .k-tbl-wrap, .k-cv-inputs .k-fields { margin-top: 8px; }
+.k-cv-inputs h4 { margin: 10px 0 5px; }
+.k-cv-head, .k-mkt-snapshot-head { flex-wrap: wrap; }
+@media (max-width: 720px) { .k-mkt-strip .k-mkt-wide { grid-column: auto; } }

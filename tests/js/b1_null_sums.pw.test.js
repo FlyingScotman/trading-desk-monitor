@@ -1,7 +1,7 @@
 // Правило B1 в браузере (Playwright), без сервера — страницы prototypes/ из файлов, прогон — JS-фикстура:
 //  - #327: фондирование не посчитано ни у одной позиции — в водопаде (C01, C06, C10) столбца нет, на его месте «—»,
 //    подсказка «—»; KPI C10 — «—» и «не посчитано», «Итого» матрицы факторов — «—»;
-//  - #322: в CURVE_MOVES нет КБД — «ОФЗ вчера» на C05 и C09 нет (null), а не копия КБД; CURVE_MOVES пуст — на C09 в
+//  - #322: без точки КБД на базе сравнения «ОФЗ вчера» на C05 и C09 нет (null), а не копия КБД; CURVE_MOVES пуст — на C09 в
 //    «изм. дня» столбцов нет, надпись «сдвигов нет в прогоне»;
 //  - #325: позиция без купона (фикстура) — C01–C17 открываются без ошибок, и там, где читается тип купона: C03 по
 //    группам, C04 «Тип купона», C10 «Прочее» (MTD тоже), C13 «Наши бумаги эмитента» по группам;
@@ -21,6 +21,7 @@ const test = require('node:test');
 const assert = require('assert');
 const fs = require('fs'), path = require('path');
 const { TEXT: RUN } = require('./fixtures/concepts_run');
+const { marketSlice } = require('./fixtures/market_slice');
 
 const pw = (() => { try { return require('/opt/node22/lib/node_modules/playwright'); } catch (e) { try { return require('playwright'); } catch (e2) { return null; } } })();
 const ROOT = path.join(__dirname, '..', '..', 'prototypes');
@@ -42,6 +43,7 @@ async function open(browser, file, { D, X, store, hash = '' } = {}) {
     if (u.pathname === '/concepts-run.js') return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.CONCEPTS_RUN = ' + (D ? JSON.stringify(D) : RUN) + ';' });
     if (u.pathname === '/concepts-data.js') return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.DESK_EXTRAS = ' + JSON.stringify(X || { notes: [] }) + ';' });
     if (u.pathname === '/api/v1/auth/state') return route.fulfill({ status: 200, contentType: 'application/json', body: '{"enabled":false,"user":null}' });
+    if (u.pathname === '/api/v1/history/market/slice') return route.fulfill({ json: marketSlice(D || JSON.parse(RUN)) });
     if (u.pathname.startsWith('/api/')) return route.fulfill({ status: 404, contentType: 'application/json', body: '{"detail":"нет в тесте"}' });
     const f = path.join(ROOT, decodeURIComponent(u.pathname));
     if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) return route.fulfill({ status: 404, body: '' });
@@ -189,9 +191,10 @@ test('B1 в браузере: #327, #322, #325', { skip: pw ? false : 'нет Pl
       for (const [file, sel] of [['c05-morning-brief.html', '#curveChart'], ['c09-market.html', '#curves']]) {
         const { pg, ctx, errors } = await open(browser, file, { D });
         const ser = await series(pg, sel);
-        const ofzY = ser.find(x => /^ОФЗ (вчера)/.test(x[0]));
-        assert.ok(ofzY && ofzY[2].every(v => v == null), file + ': ОФЗ вчера: ' + JSON.stringify(ofzY));
-        const ruY = ser.find(x => /^RUONIA (вчера)/.test(x[0]));
+        const c09 = file.startsWith('c09');
+        const ofzY = ser.find(x => c09 ? x[0] === 'ОФЗ · D₀' : /^ОФЗ вчера/.test(x[0]));
+        assert.ok(c09 ? !ofzY : ofzY && ofzY[2].every(v => v == null), file + ': ОФЗ вчера: ' + JSON.stringify(ofzY));
+        const ruY = ser.find(x => c09 ? x[0] === 'RUONIA · D₀' : /^RUONIA вчера/.test(x[0]));
         assert.ok(ruY && ruY[2].every(v => typeof v === 'number'), file + ': RUONIA вчера: ' + JSON.stringify(ruY));
         assert.deepStrictEqual(errors, [], file);
         await ctx.close();
@@ -201,14 +204,14 @@ test('B1 в браузере: #327, #322, #325', { skip: pw ? false : 'нет Pl
       const D = JSON.parse(RUN); D.CURVE_MOVES = {};
       let { pg, ctx, errors } = await open(browser, 'c09-market.html', { D });
       let ser = await series(pg, '#curves');
-      ser.filter(x => /вчера/.test(x[0])).forEach(x => assert.ok(x[2].every(v => v == null), 'C09 ' + x[0] + ': ' + x[2]));
-      await pg.locator('#cCurve button', { hasText: 'изм. дня' }).click(); await pg.waitForTimeout(200);
+      assert.ok(ser.length && ser.every(x => !x[0].includes('D₀')), 'нет линии базы');
+      await pg.locator('#cCurve button', { hasText: 'Δ б.п.' }).click(); await pg.waitForTimeout(200);
       ser = await series(pg, '#curves');
-      assert.ok(ser.length === 3 && ser.every(x => x[1] === 'bar' && x[2].every(v => v == null)), 'C09 изм. дня: ' + JSON.stringify(ser));
-      assert.deepStrictEqual(await graphicTexts(pg, '#curves'), ['сдвигов нет в прогоне']);
-      await pg.locator('#cCurve button', { hasText: 'базис ОФЗ' }).click(); await pg.waitForTimeout(200);
+      assert.deepEqual(ser, [], 'C09: без базы нет столбцов');
+      assert.deepStrictEqual(await graphicTexts(pg, '#curves'), ['Нет сдвигов для выбранной даты']);
+      await pg.locator('#cCurve button', { hasText: 'Базис' }).click(); await pg.waitForTimeout(200);
       ser = await series(pg, '#curves');
-      assert.ok(ser.find(x => x[0] === 'вчера')[2].every(v => v == null), 'C09 базис вчера');
+      assert.deepEqual(ser.map(x => x[0]), ['базис ОФЗ − RUONIA'], 'C09: базис только на D');
       assert.deepStrictEqual(errors, []);
       await ctx.close();
       ({ pg, ctx, errors } = await open(browser, 'c05-morning-brief.html', { D }));

@@ -87,7 +87,7 @@ test('#766: C05, C09 и C13 показывают расчёт ядра и при
   const extras = { ...X, universeRub: [rub, recalculated],
     universeFx: [fx, { ...fx, id: 'FX-MISSING', name: 'Синт FX-MISSING', ytm: null, yieldSource: null, yieldNote: missingNote }],
     marketMovers: [rub, recalculated].map(b => ({ ...b, rating: 'без рейтинга', vol: b.value })) };
-  const marketHistory = { bonds: { [rub.id]: { y: [null], p: [null] }, [recalculated.id]: { y: [29], p: [null] } } };
+  const marketHistory = { periodOrder: ['1D'], bonds: { [rub.id]: { y: [null], p: [null] }, [recalculated.id]: { y: [29], p: [null] } } };
   const browser = await pw.chromium.launch();
   try {
     const market = await open(browser, 'c09-market.html', { extras, marketHistory });
