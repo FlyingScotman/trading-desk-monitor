@@ -10,6 +10,7 @@ const test = require('node:test');
 const assert = require('assert');
 const fs = require('fs'), path = require('path');
 const { TEXT: RUN } = require('./fixtures/concepts_run');
+const { marketSlice } = require('./fixtures/market_slice');
 
 const pw = (() => { try { return require('/opt/node22/lib/node_modules/playwright'); } catch (e) { try { return require('playwright'); } catch (e2) { return null; } } })();
 const ROOT = path.join(__dirname, '..', '..', 'prototypes');
@@ -28,6 +29,7 @@ async function open(browser, file, { D, store, hash = '' } = {}) {
     if (u.pathname === '/concepts-run.js') return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.CONCEPTS_RUN = ' + (D ? JSON.stringify(D) : RUN) + ';' });
     if (u.pathname === '/concepts-data.js') return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.DESK_EXTRAS = { notes: [] };' });
     if (u.pathname === '/api/v1/auth/state') return route.fulfill({ status: 200, contentType: 'application/json', body: '{"enabled":false,"user":null}' });
+    if (u.pathname === '/api/v1/history/market/slice') return route.fulfill({ json: marketSlice(D || JSON.parse(RUN)) });
     if (u.pathname.startsWith('/api/')) return route.fulfill({ status: 404, contentType: 'application/json', body: '{"detail":"нет в тесте"}' });
     const f = path.join(ROOT, decodeURIComponent(u.pathname));
     if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) return route.fulfill({ status: 404, body: '' });
@@ -95,8 +97,8 @@ test('#334, #336 в браузере', { skip: pw ? false : 'нет Playwright' 
       assert.deepStrictEqual(errors, [], 'C06'); await ctx.close();
 
       ({ pg, ctx, errors } = await open(browser, 'c09-market.html', { D }));
-      await pg.locator('#cCurve button', { hasText: 'изм. дня' }).click(); await pg.waitForTimeout(200);
-      assert.deepStrictEqual(await graphicTexts(pg, '#curves'), ['сдвигов нет в прогоне'], 'C09');
+      await pg.locator('#cCurve button', { hasText: 'Δ б.п.' }).click(); await pg.waitForTimeout(200);
+      assert.deepStrictEqual(await graphicTexts(pg, '#curves'), ['Нет сдвигов для выбранной даты'], 'C09');
       assert.ok(!BAD.test(await pg.locator('body').innerText()), 'C09: текст');
       assert.deepStrictEqual(errors, [], 'C09'); await ctx.close();
 

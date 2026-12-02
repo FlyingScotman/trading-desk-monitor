@@ -713,7 +713,8 @@
   K.dataGen = () => K._gen + ((M && M.dataGen) || 0);
   // по копии списка: подписка K.live, чей элемент удалён, отписывается во время рассылки — без копии forEach
   // пропустил бы следующего подписчика (страница не перерисовалась бы при второй смене фильтра или формата)
-  function fire(ev) { K._gen++; (subs[ev] || []).slice().forEach(fn => { try { fn(); } catch (e) { console.error(e); } }); }
+  function fire(ev, detail) { K._gen++; (subs[ev] || []).slice().forEach(fn => { try { fn(detail); } catch (e) { console.error(e); } }); }
+  K.emit = fire;
   // подписка; возвращает функцию отписки
   K.on = (ev, fn) => { (subs[ev] = subs[ev] || []).push(fn); return () => { const a = subs[ev], i = a.indexOf(fn); if (i >= 0) a.splice(i, 1); }; };
   // перерисовка блока, пока его элемент в документе; отписывается, когда элемент удалён
