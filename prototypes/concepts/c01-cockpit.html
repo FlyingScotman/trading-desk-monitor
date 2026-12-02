@@ -24,6 +24,7 @@
 <script src="../echarts.min.js"></script>
 <script src="lib/boot.js"></script>
 <script src="lib/kit.js"></script>
+<script src="lib/market-curves.js"></script>
 <script src="lib/instr.js"></script>
 <script>
 (function () {
@@ -34,15 +35,35 @@
   K.hud(document.getElementById('hud'), { fitCcy: true });  // DV01 и MV по валютам — сколько помещается по высоте ряда (TDM#803)
   // сделки дня по книгам шапки (TDM#585): сколько, сколько в позициях, последняя — со ссылкой на C20
   K.dayTradesTile(document.getElementById('trades'));
-  const TABS = [['risk', 'Риски'], ['ccy', 'Валюта × тип'], ['pos', 'Позиции'], ['pnl', 'PnL'], ['hist', 'История']];
+  const TABS = [['risk', 'Риски'], ['ccy', 'Валюта × тип'], ['pos', 'Позиции'], ['pnl', 'PnL'], ['mkt', 'Маркет-дата'], ['hist', 'История']];
+  const RISK_MODES = [['r', 'ставки'], ['rc', '+ CS01'], ['cv', 'кривые']];
+  let riskModes = {}, marketCcy;
+  const dispose = [];
+  try { riskModes = JSON.parse(localStorage.getItem('c01-risk-mode')) || {}; } catch (e) { }
   let tab = 'risk';
   try { tab = localStorage.getItem('c01-tab') || 'risk'; } catch (e) { }
   if (!TABS.some(t => t[0] === tab)) tab = 'risk';
   const tabs = document.getElementById('tabs'), view = document.getElementById('view');
-  function renderTabs() { tabs.innerHTML = TABS.map(([k, t]) => '<button class="' + (k === tab ? 'on' : '') + '" data-k="' + k + '">' + t + '</button>').join(''); tabs.querySelectorAll('button').forEach(b => b.onclick = () => { tab = b.dataset.k; try { localStorage.setItem('c01-tab', tab); } catch (e) { } renderTabs(); render(); }); }
-  K.commands(TABS.map(([k, t]) => ({ label: 'Вкладка: ' + t, run: () => { tab = k; renderTabs(); render(); } })));
+  function selectTab(k, ccy) {
+    tab = k; marketCcy = ccy;
+    try { localStorage.setItem('c01-tab', tab); } catch (e) { }
+    renderTabs(); render();
+  }
+  function renderTabs() {
+    tabs.innerHTML = TABS.map(([k, t]) => '<button class="' + (k === tab ? 'on' : '') + '" data-k="' + k + '">' + t + '</button>').join('');
+    tabs.querySelectorAll('button').forEach(b => b.onclick = () => selectTab(b.dataset.k));
+  }
+  K.commands(TABS.map(([k, t]) => ({ label: 'Вкладка: ' + t, run: () => selectTab(k) })));
   function panel(title, extra) { const p = K.h('div', 'k-panel'); p.innerHTML = '<div class="hd"><h3>' + title + '</h3><span class="sp"></span>' + (extra || '') + '</div><div class="bd"></div>'; return p; }
+  function curveRisk(id, bucket) {
+    const aliases = { 'USD FX': 'USD SOFR', 'EUR FX': 'EUR ESTR', 'CNY FX': 'CNY FWD' };
+    const riskId = K.source === 'real' ? id : aliases[id] || id, k = M.buckets.indexOf(bucket);
+    if (k < 0 || !M.curve[riskId] || M.curve[riskId].kind === 'basis') return null;
+    const rows = K.list().map(p => ({ p, v: p.risk?.[riskId]?.[k] })).filter(r => r.v);
+    return rows.length ? { title: id + ' · ' + bucket, unit: 'тыс ₽/бп', rows } : null;
+  }
   function render() {
+    dispose.splice(0).forEach(fn => fn());
     K.charts.slice().forEach(c => c.dispose());
     view.innerHTML = '';
     if (tab === 'risk') {
@@ -62,11 +83,34 @@
         const pt = panel(K.ccyTag(ccy) + ' кривая × бакет', ccy === 'RUB' ? '<span class="k-note">' + K.hint('RUONIA, базис ОФЗ, CS01 — как считаются', K.tips.ruonia + '\n\n' + K.tips.basis01 + '\n\n' + K.tips.cs01) + '</span>' : '');
         pt.querySelector('.bd').classList.add('flush', 'scroll');
         box.append(pc, pt); g.appendChild(box);
-        const el = K.h('div', 'chart'); pc.querySelector('.bd').appendChild(el);
-        let withCs = false;
-        const ids = () => curves.concat(withCs ? ['CS01'] : []);
-        let ch = K.riskStack(el, { curves: ids(), ccy });
-        K.seg(pc.querySelector('.mode'), [['r', 'ставки'], ['rc', '+ CS01']], 'r', v => { withCs = v === 'rc'; ch.dispose(); ch = K.riskStack(el, { curves: ids(), ccy }); });
+        const left = pc.querySelector('.bd');
+        let close = () => {};
+        function show(mode) {
+          close();
+          left.replaceChildren();
+          left.classList.toggle('flush', mode === 'cv');
+          if (mode === 'cv') {
+            const bar = K.h('div', ''), curvesBox = K.h('div', '');
+            left.append(bar, curvesBox);
+            const compare = K.compareBar(bar, { compact: true, onBusy: busy => curvesBox.classList.toggle('k-mkt-pending', busy) });
+            const cv = K.curvesPanel(curvesBox, { compact: true, compare, ccy, height: 245, risk: curveRisk,
+              ...(['RUB', 'USD', 'EUR', 'CNY'].includes(ccy) ? { openMarket: currency => selectTab('mkt', currency) } : {}) });
+            close = () => { cv.dispose(); compare.dispose(); };
+          } else {
+            const el = K.h('div', 'chart');
+            left.appendChild(el);
+            const ch = K.riskStack(el, { curves: curves.concat(mode === 'rc' ? ['CS01'] : []), ccy });
+            close = () => ch.dispose();
+          }
+        }
+        const mode = RISK_MODES.some(([id]) => id === riskModes[ccy]) ? riskModes[ccy] : 'r';
+        K.seg(pc.querySelector('.mode'), RISK_MODES, mode, v => {
+          riskModes[ccy] = v;
+          try { localStorage.setItem('c01-risk-mode', JSON.stringify(riskModes)); } catch (e) { }
+          show(v);
+        });
+        show(mode);
+        dispose.push(() => close());
         K.bucketTable(pt.querySelector('.bd'), ccy, { cs01: true, viewKey: 'c01-buckets-' + ccy });
       });
     }
@@ -102,6 +146,21 @@
         rowsFn: () => K.list(), groupable: [K.defaultGroups[0]], groupLabel: 'по валютам', stripe: r => K.issuerColor(r.issuer), sort: [['pnl', 1]], maxHeight: '60vh',
         columns: K.cols(['name', 'ccy', 'issuer', 'book', { ...K.posCols.priceChg, w: '68px' }, { key: 'pc', label: 'Кэрри', num: true, val: r => r.pnl.carry, fmt: f.k, cls: f.cls, sum: r => r.pnl.carry, unit: 'тыс ₽', title: K.tips.carry, tip: true }, { key: 'pfu', label: 'Фондирование', num: true, nullable: true, val: r => r.pnl.funding, fmt: v => v == null ? '—' : f.k(v), cls: f.cls, sum: r => r.pnl.funding, unit: 'тыс ₽', title: K.tips.funding, tip: true }, { key: 'pr', label: 'Ставки', num: true, val: r => r.pnl.rates, fmt: f.k, cls: f.cls, sum: r => r.pnl.rates, unit: 'тыс ₽' }, { key: 'ps', label: 'Спред', num: true, val: r => r.pnl.spread, fmt: f.k, cls: f.cls, sum: r => r.pnl.spread, unit: 'тыс ₽' }, yieldCol, { key: 'pf', label: 'FX', num: true, val: r => r.pnl.fx, fmt: f.k, cls: f.cls, sum: r => r.pnl.fx, unit: 'тыс ₽' }, { key: 'pt', label: 'Сделки', num: true, val: r => r.pnl.trading, fmt: f.k, cls: f.cls, sum: r => r.pnl.trading, unit: 'тыс ₽' }, { key: 'po', label: 'Прочее', num: true, val: r => r.pnl.other, fmt: f.k, cls: f.cls, sum: r => r.pnl.other, unit: 'тыс ₽' }, 'pnl', 'pnlMtd']),
       });
+    }
+    if (tab === 'mkt') {
+      const box = K.h('div', 'k-grid k-mkt-page');
+      box.innerHTML = '<div class="k-mkt-compare"></div><div class="k-mkt-indicators"></div><div class="k-panel k-mkt-curves"></div><div class="k-panel k-mkt-snapshot"></div>';
+      view.appendChild(box);
+      const [bar, indicators, curves, snapshot] = box.children;
+      const compare = K.compareBar(bar, { onBusy: busy => [indicators, curves, snapshot].forEach(el => el.classList.toggle('k-mkt-pending', busy)) });
+      const marketLink = K.h('span', 'k-mkt-link k-note', '<a href="c09-market.html">C09 · Рынок ↗</a>');
+      const query = M.run?.id != null ? '?run_id=' + encodeURIComponent(M.run.id) : window.CONCEPTS_SEL?.demo ? '?demo=1' : '';
+      marketLink.firstElementChild.setAttribute('href', 'c09-market.html' + query);
+      bar.appendChild(marketLink);
+      const strip = K.marketStrip(indicators, { compare });
+      const cv = K.curvesPanel(curves, { compare, ccy: marketCcy, height: 340, risk: curveRisk });
+      const snap = K.marketSnapTable(snapshot, { compare });
+      dispose.push(() => { compare.dispose(); strip.dispose(); cv.dispose(); snap.dispose(); });
     }
     if (tab === 'hist') {
       const g = K.h('div', 'risk-grid'); view.appendChild(g);

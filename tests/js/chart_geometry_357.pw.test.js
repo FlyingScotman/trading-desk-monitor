@@ -11,6 +11,7 @@ const SHOTS = process.env.CHART_GEOMETRY_357_SHOTS;
 const PAGE = name => pathToFileURL(path.join(__dirname, '../../prototypes/concepts', name)).href;
 const ROOT = path.join(__dirname, '../../prototypes');
 const { TEXT: RUN } = require('./fixtures/concepts_run');
+const { marketSlice } = require('./fixtures/market_slice');
 let browser;
 test.before(async () => { if (pw) browser = await pw.chromium.launch(); });
 test.after(async () => { if (browser) await browser.close(); });
@@ -65,6 +66,7 @@ async function serveFixture(page) {
       '/api/v1/views': { views: [] }, '/api/v1/events': { events: [], last_id: 0 },
       '/api/v1/me/table-columns': { user: 'local', tables: {} },  // the tables' hidden columns (TDM#763): C06 and C09 have such tables
       '/api/v1/me/column-formats': { user: 'local', formats: {} },  // the format of the columns' numbers (TDM#789): the same tables ask for it
+      '/api/v1/history/market/slice': marketSlice(JSON.parse(RUN)),
       '/api/v1/history/market': null, '/api/v1/calendar/market': null,
     };
     if (Object.hasOwn(api, u.pathname)) return route.fulfill({ contentType: 'application/json', body: JSON.stringify(api[u.pathname]) });
@@ -92,13 +94,15 @@ for (const width of [1024, 390]) for (const scenario of basisCases) test(`#357 c
     page.on('pageerror', e => errors.push(e.message));
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
     await page.goto(PAGE('c09-market.html'));
-    await page.waitForFunction(() => window.KIT && KIT.charts.length > 0);
-    await page.evaluate(({ pts, change }) => {
+    await page.waitForSelector('#curves[_echarts_instance_]');
+    await page.evaluate(async ({ pts, change }) => {
       // Geometry assertions compare final layouts, not intermediate animation frames.
       const base = KIT.chartBase;
       KIT.chartBase = () => ({ ...base(), animation: false });
-      const b = KIT.basisCurve();
-      KIT.basisCurve = () => ({ ...b, pts, chg: pts.map(() => change) });
+      const { curves } = await MOCK.loadSlice();
+      const ofz = curves['RUB OFZ'].pts, ruo = curves['RUB RUONIA'].pts;
+      ofz.asOf = pts.map((v, i) => ruo.asOf[i] + v / 100);
+      ofz['1D'] = pts.map((v, i) => ruo['1D'][i] + (v - change) / 100);
       KIT.charts.find(c => c.raw.getDom().id === 'curves').redraw();
     }, scenario);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -165,7 +169,11 @@ for (const source of ['demo', 'fixture']) for (const width of [1024, 1280, 1600,
           if (bar.value < 0 && !/^inside/.test(bar.position)) assert.ok(bar.label.y >= bar.rect.y + bar.rect.height, 'negative label stays below its endpoint');
           if (bar.value > 0 && !/^inside/.test(bar.position)) assert.ok(bar.label.y + bar.label.height <= bar.rect.y, 'positive label stays above its endpoint');
         }
-        const expected = await page.evaluate(() => { const b = KIT.basisCurve(); return [b.pts, KIT.yest(b.pts, b.chg, 1)]; });
+        const expected = await page.evaluate(async () => {
+          const { curves } = await MOCK.loadSlice();
+          const a = curves['RUB OFZ'].pts, b = curves['RUB RUONIA'].pts;
+          return ['asOf', '1D'].map(s => a[s].map((v, i) => +((v - b[s][i]) * 100).toFixed(6)));
+        });
         assert.deepEqual(g.values, expected, 'bar and yesterday values unchanged');
       }
       for (const b of g.bars.filter(b => b.label)) {

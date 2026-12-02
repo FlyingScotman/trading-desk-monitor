@@ -124,6 +124,52 @@ t('нет fetch: сбой не остаётся в кэше запросов н�
   assert.ok(m && m.marketDate === '2026-10-15', 'следующий вызов спрашивает снова');
 });
 
+t('срез и история рынка кэшируются отдельно по дате, история без vs сохраняет прежний контракт', async () => {
+  const date = '2026-10-10';
+  let shouldFail = true;
+  const { M, net } = load({
+    '/history/market/slice': u => {
+      if (u.endsWith('vs=1W') && shouldFail) return 500;
+      return { cmpSlot: u.endsWith('vs=' + date) ? 'vs' : u.endsWith('vs=1W') ? '1W' : '1D' };
+    },
+    '/history/market?': u => u.includes('&vs=') ? { periodOrder: ['1D', 'vs'], vsRequested: date }
+      : { indices: { RUSFAR: { value: 14.5 } }, notes: [] },
+  });
+  const base = M.loadMarket(), custom = M.loadMarket(date), slice = M.loadSlice(date);
+  assert.strictEqual(M.loadMarket(), base);
+  assert.strictEqual(M.loadMarket(date), custom);
+  assert.strictEqual(M.loadSlice(date), slice);
+  assert.strictEqual((await custom).vsRequested, date);
+  assert.strictEqual((await slice).cmpSlot, 'vs');
+  assert.strictEqual(M.marketHistory(), await base);
+  assert.strictEqual(M.indices.RUSFAR, 14.5);
+  assert.strictEqual((await M.loadSlice()).cmpSlot, '1D');
+  await assert.rejects(M.loadSlice('1W'), /500/);
+  shouldFail = false;
+  assert.strictEqual((await M.loadSlice('1W')).cmpSlot, '1W');
+  assert.strictEqual(net.urls.filter(u => u.includes('/history/market')).length, 6);
+  assert.ok(M.allCurves.every(c => c.pts.length === M.buckets.length));
+});
+
+t('HTTP 404 кэшируется для истории без vs, срез и история с vs запрашиваются повторно', async () => {
+  let response = 404;
+  const { M, net } = load({
+    '/history/market/slice': () => response,
+    '/history/market?': () => response,
+  });
+  const date = '2026-10-10';
+  await assert.rejects(M.loadSlice(date), /404/);
+  await assert.rejects(M.loadMarket(date), /404/);
+  const noHistory = M.loadMarket();
+  assert.strictEqual(await noHistory, null);
+  response = { marketDate: date };
+  assert.strictEqual((await M.loadSlice(date)).marketDate, date);
+  assert.strictEqual((await M.loadMarket(date)).marketDate, date);
+  assert.strictEqual(M.loadMarket(), noHistory);
+  assert.strictEqual(await M.loadMarket(), null);
+  assert.strictEqual(net.urls.filter(u => u.includes('/history/market')).length, 5);
+});
+
 t('история всех позиций — одним запросом без ids; длинный список — частями; бумага без истории не запрашивается снова', async () => {
   const { M, net } = load({ 'history/positions': { dates: ['2026-10-15'], runAt: [null], series: {} } });
   await M.loadHistory(null, '2026-09-01');

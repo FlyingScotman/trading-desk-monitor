@@ -7,16 +7,12 @@
 <title>C09 · Рынок</title>
 <link rel="stylesheet" href="lib/kit.css">
 <style>
-.strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; }
-.strip .k-kpi .v { font-size: 17px; }
-.strip .k-kpi.cbr { grid-column: span 2; }
 .mk-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 12px; align-items: start; }
 .mk-grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
-@media (max-width: 1150px) { .mk-grid, .mk-grid2 { grid-template-columns: minmax(0, 1fr); } .strip .k-kpi.cbr { grid-column: auto; } }
+@media (max-width: 1150px) { .mk-grid, .mk-grid2 { grid-template-columns: minmax(0, 1fr); } }
 .side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 #ymap { height: 560px; }
 #fxmap { height: 300px; }
-#curves { height: 300px; }
 .ctl { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .ctl .lbl { color: var(--fg-2); font-size: 12px; }
 select.k-input { min-width: 150px; }
@@ -27,7 +23,8 @@ table.sp td:first-child, table.sp th:first-child { text-align: left; }
 </head>
 <body>
 <div class="k-page">
-  <div class="strip" id="strip"></div>
+  <div id="cmpBar"></div>
+  <div id="strip"></div>
   <div class="mk-grid">
     <div class="k-panel">
       <div class="hd"><h3>Карта доходностей RUB</h3><span class="sp"></span><span class="k-note">точки — рынок, кольца — наши позиции (размер — MV), щелчок по кольцу — карточка</span></div>
@@ -41,10 +38,7 @@ table.sp td:first-child, table.sp th:first-child { text-align: left; }
       <div class="bd flush"><div id="ymap"></div></div>
     </div>
     <div class="side">
-      <div class="k-panel">
-        <div class="hd"><h3>Кривые</h3><span class="sp"></span><span id="cCurve"></span></div>
-        <div class="bd flush"><div id="curves"></div></div>
-      </div>
+      <div class="k-panel" id="curvePanel"></div>
       <div class="k-panel">
         <div class="hd"><h3>Валютные бонды РФ-эмитентов</h3><span class="sp"></span><span id="cFx"></span></div>
         <div class="bd flush"><div id="fxmap"></div></div>
@@ -62,45 +56,23 @@ table.sp td:first-child, table.sp th:first-child { text-align: left; }
     </div>
   </div>
   <div class="k-panel">
-    <div class="hd"><h3>Движения дня</h3><span class="sp"></span><span id="cMov"></span><span class="k-note" id="movNote">крупные выпуски (> 8 bn), изм. доходности за день</span></div>
+    <div class="hd"><h3 id="movTitle">Движения дня</h3><span class="sp"></span><span class="k-note" id="movNote"></span></div>
     <div class="bd flush" id="movers"></div>
   </div>
 </div>
 <script src="../echarts.min.js"></script>
 <script src="lib/boot.js"></script>
 <script src="lib/kit.js"></script>
+<script src="lib/market-curves.js"></script>
 <script src="lib/instr.js"></script>
 <script>
 (function () {
   const M = MOCK, K = KIT, f = K.f, esc = K.esc;
   // история рынка (прогон из базы: /api/v1/history/market; демо — нет): изменения выпусков за периоды, фиксинги, кривые по датам
   let MH = null;  // приходит отдельным запросом (TDM#629)
-  const PER = [['1D', 'день'], ['1W', 'неделя'], ['1M', 'месяц'], ['3M', '3 мес'], ['YTD', 'с начала года']];
-  const perIdx = k => PER.findIndex(x => x[0] === k);
   K.top({ title: 'C09 · Рынок', tag: 'где что торгуется: карта доходностей, кривые, спреды' });
   K.whenData(() => M.loadMarket && M.loadMarket(), function () {
   MH = M.marketHistory ? M.marketHistory() : null;
-
-  // ---------- полоса индексов ----------
-  const ir = M.util.rng('idxchg');
-  const idxChg = {}; Object.keys(M.indices).forEach(k => idxChg[k] = MH ? ((MH.indices || {})[k] ? MH.indices[k].chgBp[0] : null) : k === 'КС' ? 0 : Math.round((ir() - 0.45) * 12));
-  function strip() {
-    const t = (l, v, s, cls) => '<div class="k-kpi' + (cls ? ' ' + cls : '') + '"><div class="l">' + l + '</div><div class="v">' + v + '</div><div class="s">' + (s || '&nbsp;') + '</div></div>';
-    const chg = k => { const v = idxChg[k]; return v ? '<span class="' + f.cls(v) + '">' + f.bps(v) + ' б.п.</span>' : v == null ? '<span class="mut3">—</span>' : '<span class="mut3">без изм.</span>'; };
-    let h = ['КС', 'RUONIA', 'RUSFAR', 'CPI г/г', 'SOFR', '€STR', 'RUSFAR CNY'].filter(k => M.indices[k] != null || ['КС', 'RUONIA', 'SOFR'].includes(k))
-      .map(k => t(k, M.indices[k] == null ? '<span class="mut3" title="фиксинга нет в данных хаба (SOFR, €STR — с хаба 0.3.0)">нет данных</span>' : f.pct(M.indices[k]), chg(k))).join('');
-    // кросс-курсы хаба (EUR/USD, USD/CNY; контракт 1.3), иначе — кросс курсов ЦБ
-    Object.entries(M.crosses || {}).forEach(([pair, x]) => { h += t(pair, f.n(x.value, pair === 'USD/CNY' ? 4 : 4), '<span title="' + esc(x.label + (x.date ? ', ' + f.date(x.date) : '')) + '">' + (x.chgPct && x.chgPct[0] != null ? '<span class="' + f.cls(x.chgPct[0]) + '">' + f.pcts(x.chgPct[0], 2) + '</span> · ' : '') + esc(x.label) + '</span>'); });
-    h += ['USD', 'EUR', 'CNY'].map(c => t(c + '/RUB', f.n(M.fx[c], c === 'CNY' ? 3 : 2), '<span class="' + f.cls(M.fxChgPct[c]) + '">' + f.pcts(M.fxChgPct[c], 2) + '</span>')).join('');
-    const ofz10 = M.curveAt('OFZ', 10), ofz2 = M.curveAt('OFZ', 2);
-    h += t('ОФЗ 2Y / 10Y', f.n(ofz2, 2) + ' / ' + f.n(ofz10, 2), 'наклон ' + f.bps((ofz10 - ofz2) * 100) + ' б.п.');
-    const cbK = v => v && v !== '—' && v !== 'нет данных', last = (M.cbr.past || [])[0];
-    h += cbK(M.cbr.next.consensus) || !M.cbr.next.date
-      ? t('ЦБ · ' + f.dshort(M.cbr.next.date), esc(M.cbr.next.consensus) + ' <span class="mut" style="font-size:12px">консенсус</span>', 'в кривой ' + esc(M.cbr.next.priced) + ' · дальше ' + M.cbr.meetings.slice(1, 4).map(f.dshort).join(', '), 'cbr')
-      : t('ЦБ · ' + f.dshort(M.cbr.next.date) + (M.cbr.next.estimated ? ' (ориент.)' : ''), 'КС ' + f.pct(M.cbr.keyRate) + ' <span class="mut" style="font-size:12px">сейчас</span>', (last ? 'последнее ' + f.dshort(last.date) + ': ' + esc(last.decisionText) + ' · ' : '') + 'дальше ' + M.cbr.meetings.slice(1, 4).map(f.dshort).join(', '), 'cbr');
-    document.getElementById('strip').innerHTML = h;
-  }
-  strip();
 
   // ---------- карта доходностей ----------
   const RB = [['AAA', r => r === 'AAA', '#4c9dff'], ['AA', r => /^AA[+-]?$/.test(r), '#22c3d6'], ['A', r => /^A[+-]?$/.test(r), '#3fb67a'], ['BBB', r => /^BBB/.test(r), '#e3b341'], ['≤BB', r => /^B{1,2}[+-]?$/.test(r), '#f0645a']];
@@ -116,7 +88,7 @@ table.sp td:first-child, table.sp th:first-child { text-align: left; }
     return top.map((k, i) => [k, null, K.PAL[i % K.PAL.length]]).concat([[top.length ? 'прочие' : 'корп. (секторов нет)', null, '#8a96a3']]);
   })() : RB;
   const gOf = o => BY_SEC ? (GR.find(x => x[0] === o.sector) ? o.sector : GR[GR.length - 1][0]) : rbOf(o.rating);
-  const S = { x: 'dur', flt: 'fix', rt: BY_SEC ? GR.map(x => x[0]) : ['AAA', 'AA', 'A', 'BBB'].concat(RB.some(x => x[0] === 'б/р') ? ['б/р'] : []), sec: '', ours: false, curve: 'lvl', fx: 'CNY', per: '1D' };
+  const S = { x: 'dur', flt: 'fix', rt: BY_SEC ? GR.map(x => x[0]) : ['AAA', 'AA', 'A', 'BBB'].concat(RB.some(x => x[0] === 'б/р') ? ['б/р'] : []), sec: '', ours: false, fx: 'CNY' };
   try { Object.assign(S, JSON.parse(localStorage.getItem('c09-state') || '{}')); } catch (e) { }
   if (!S.rt.some(k => GR.some(x => x[0] === k))) S.rt = GR.map(x => x[0]);
   if (BY_SEC) { const l = document.querySelector('#cRt'); if (l && l.previousElementSibling) l.previousElementSibling.textContent = 'сектор:'; }
@@ -174,72 +146,6 @@ table.sp td:first-child, table.sp th:first-child { text-align: left; }
     };
   });
   ym.on('click', pp => { if (pp.seriesName === 'наши') K.card(ourPts[pp.data.i].id); });
-
-  // ---------- кривые ----------
-  // с прошлой датой (история рынка): уровни кривых на день, неделю, месяц… назад вместо «вчера» прогона
-  const HC = MH && MH.curves || {};
-  const hcAt = (id, per) => HC[id] && HC[id].pts && HC[id].pts[per] ? HC[id].pts[per].map(v => v == null ? null : v) : null;
-  const perLbl = () => S.per === '1D' ? 'вчера' : (PER.find(x => x[0] === S.per) || PER[0])[1] + ' назад';
-  // изменение кривой за период — обе даты из истории (один источник котировок, одна интерполяция), б.п.
-  const hd = id => { const a = hcAt(id, 'asOf'), b = hcAt(id, S.per); return a && b ? a.map((v, k) => v == null || b[k] == null ? null : Math.round((v - b[k]) * 1000) / 10) : null; };
-  const cv = K.chart(document.getElementById('curves'), () => {
-    const R = M.curve['RUB RUONIA'], KS = M.curve['RUB KEY'], B = K.basisCurve();
-    // нет точки кривой — нет и «вчера» (null, разрыв): null − Δ дало бы выдуманное −Δ около нуля (#308, B1)
-    // нет сдвига кривой в прогоне — тоже нет «вчера» (null), а не копия сегодняшней (#322)
-    const yd0 = c => K.yest(c.pts, c.chg);
-    const histId = { 'RUB RUONIA': 'RUB RUONIA', 'RUB KEY': 'RUB KEY' };
-    const yd = c => (histId[c.id] && hcAt(c.id, S.per)) || yd0(c);
-    // ОФЗ вчера = КБД сегодня − Δ КБД (б.п.): не зависит от того, есть ли в прогоне точки RUONIA (#308); сдвига КБД нет — null (#322)
-    const ofzChg = K.ofzChg(), ofzY = hcAt('OFZ', S.per) || K.yest(M.ofzCurve, ofzChg);
-    if (S.curve === 'hist' && HC['RUB RUONIA']) {  // как менялись кривые: 1Y и 5Y RUONIA OIS, КС-свопов и КБД за два года
-      const lines = [['RUONIA', HC['RUB RUONIA'], K.curveColors['RUB RUONIA']], ['КС', HC['RUB KEY'], K.curveColors['RUB KEY']], ['ОФЗ', HC.OFZ, '#9b7bff']].filter(x => x[1]);
-      const dates = [...new Set(lines.flatMap(([, c]) => c.series.dates))].sort();
-      const at = (c, t) => { const m = {}; c.series.dates.forEach((d, i) => m[d] = c.series[t][i]); return dates.map(d => m[d] == null ? null : m[d]); };
-      return { grid: { left: 8, right: 12, top: 34, bottom: 22, containLabel: true }, legend: { top: 4, left: 8, type: 'scroll' }, tooltip: { trigger: 'axis', valueFormatter: v => f.pct(v) },
-        xAxis: { type: 'category', data: dates, axisLabel: { formatter: v => f.dshort(v) } }, yAxis: { type: 'value', unit: '%', scale: true, axisLabel: { formatter: v => f.n(v, 1) } },
-        dataZoom: [{ type: 'inside' }, { type: 'slider', height: 12, bottom: 2 }],
-        series: lines.flatMap(([n, c, col]) => [{ name: n + ' 1Y', type: 'line', data: at(c, '1Y'), color: col, showSymbol: false, connectNulls: true, lineStyle: { width: 1.2, type: 'dotted' } },
-          { name: n + ' 5Y', type: 'line', data: at(c, '5Y'), color: col, showSymbol: false, connectNulls: true, lineStyle: { width: 1.8 } }]) };
-    }
-    const base = { grid: { left: 8, right: 12, top: 34, bottom: 6, containLabel: true }, legend: { top: 4, left: 8, type: 'scroll' }, tooltip: { trigger: 'axis' }, xAxis: { type: 'category', data: M.buckets } };
-    if (S.curve === 'lvl') return Object.assign(base, {
-      tooltip: { trigger: 'axis', valueFormatter: v => f.pct(v) }, yAxis: { type: 'value', unit: '%', scale: true, axisLabel: { formatter: v => f.n(v, 1) } },
-      series: [['ОФЗ', M.ofzCurve, ofzY, '#9b7bff'], ['RUONIA', R.pts, yd(R), K.curveColors['RUB RUONIA']], ['КС', KS.pts, yd(KS), K.curveColors['RUB KEY']]].flatMap(([n, a, b, c]) => [
-        { name: n, type: 'line', data: a, color: c, symbolSize: 4, lineStyle: { width: 2 } },
-        { name: n + ' ' + perLbl(), type: 'line', data: b, color: c, showSymbol: false, lineStyle: { width: 1, type: 'dotted' } }]),
-    });
-    if (S.curve === 'chg') {
-      const cs = [['ОФЗ', hd('OFZ') || ofzChg, '#9b7bff'], ['RUONIA', hd('RUB RUONIA') || R.chg, K.curveColors['RUB RUONIA']], ['КС', hd('RUB KEY') || KS.chg, K.curveColors['RUB KEY']]];
-      // ни одного сдвига (CURVE_MOVES пуст или без этих кривых) — словами, а не нулевыми столбцами (#322, B1)
-      const none = cs.every(x => K.noMoves(x[1]));
-      return Object.assign(base, {
-        graphic: none ? [{ type: 'text', left: 'center', top: 'middle', style: { text: 'сдвигов нет в прогоне', fill: K.css('--fg-3'), fontSize: 13 } }] : [],
-        tooltip: { trigger: 'axis', valueFormatter: v => v == null ? '—' : f.bps(v) + ' б.п.' }, yAxis: { type: 'value', unit: 'б.п.', axisLabel: { formatter: v => f.n(v) } },
-        series: cs.map(([n, d, c]) => ({ name: n + ' ' + ({ '1D': 'за день', '1W': 'за неделю', '1M': 'за месяц', '3M': 'за 3 мес', YTD: 'с начала года' })[S.per], type: 'bar', data: d, color: c, barMaxWidth: 14 })),
-      });
-    }
-    // подпись столбца — у его конца (K.barEnd, у отрицательного — снизу), место под неё — barFit (#349)
-    const yesterday = K.yest(B.pts, B.chg, 1);
-    return Object.assign(base, {
-      barFit: true, tooltip: { trigger: 'axis', valueFormatter: v => f.bp(v) + ' б.п.' }, yAxis: { type: 'value', unit: 'б.п.' },
-      series: [{ name: 'базис ОФЗ − RUONIA', type: 'bar', data: B.pts.map(v => ({ value: v, itemStyle: { color: v >= 0 ? '#9b7bff' : K.css('--warn') }, label: K.barEnd(v, true) })), barMaxWidth: 22, label: { show: true, position: 'top', fontSize: 10, color: K.css('--fg-2'), formatter: p => f.bp(p.value) },
-        labelLayout: p => {
-          const v = B.pts[p.dataIndex], prev = yesterday[p.dataIndex];
-          if (v == null || prev == null) return {};
-          // Маркер 4 px с обводкой занимает 6 px. Сдвигаем только пересекающую его подпись, оставляя 2 px (#357).
-          const chart = echarts.getInstanceByDom(document.getElementById('curves'));
-          const end = chart.convertToPixel({ yAxisIndex: 0 }, v), markerY = chart.convertToPixel({ yAxisIndex: 0 }, prev), height = p.labelRect.height;
-          // Исходная bar-end позиция, без сдвига предыдущего layout (resize вызывает его повторно).
-          const labelY = v < 0 ? end + 5 : end - 5 - height;
-          if (labelY + height <= markerY - 5 || labelY >= markerY + 5) return {};
-          return { y: v < 0 ? markerY + 5 : markerY - 5, align: 'center', verticalAlign: v < 0 ? 'top' : 'bottom' };
-        } },
-      { name: 'вчера', type: 'line', data: yesterday, color: K.css('--fg-3'), lineStyle: { type: 'dotted' }, symbolSize: 4 }],
-    });
-  });
-  const curveModes = [['lvl', 'уровни'], ['chg', MH && HC['RUB RUONIA'] ? 'изменение' : 'изм. дня'], ['basis', 'базис ОФЗ']].concat(HC['RUB RUONIA'] ? [['hist', 'динамика']] : []);
-  if (!curveModes.some(m => m[0] === S.curve)) S.curve = 'lvl';
-  K.seg(document.getElementById('cCurve'), curveModes, S.curve, v => { S.curve = v; save(); cv.redraw(); });
 
   // ---------- валютные ----------
   let fxU = [], fxL = [];
@@ -299,10 +205,18 @@ table.sp td:first-child, table.sp th:first-child { text-align: left; }
     rowsFn: () => K.list().filter(p => p.group === 'CORP' && p.ccy === 'RUB' && K.cpnType(p) === 'fix'), columns: K.cols(rvCols), sort: [['rv', -1]], stripe: r => K.issuerColor(r.issuer), maxHeight: '420px', footer: false,
   });
 
-  // ---------- движения: день, неделя, месяц, 3 месяца, с начала года (история рынка), иначе — день прогона ----------
+  // Движения выпусков сравниваются по рыночным закрытиям. Дата базы показана в шапке таблицы.
+  let per = '1D', slice = null;
   const movers = () => {
-    if (!MH || !MH.bonds) return M.marketMovers;
-    const k = perIdx(S.per);
+    if (!MH?.bonds) {
+      if (K.source === 'real') return per === '1D' ? M.marketMovers : [];
+      const slot = slice?.slots[per];
+      if (!slot) return M.marketMovers;
+      if (slot.runId == null) return [];
+      const scale = Math.sqrt(slice.runId - slot.runId);
+      return M.marketMovers.map(row => ({ ...row, chgBp: row.chgBp * scale }));
+    }
+    const k = K.marketHistoryIndex(MH, per);
     return M.universeRub.filter(b => b.value && MH.bonds[b.id] && (MH.bonds[b.id].y[k] != null || b.yieldNote))
       .sort((a, b) => b.value - a.value).slice(0, 60)
       .map(b => ({ name: b.name, rating: b.rating, sector: b.sector, ytm: b.yieldSource === 'core' ? b.ytm : b.ytmMoex, yieldNote: b.yieldNote, spread: b.spread, chgBp: MH.bonds[b.id].y[k], chgPx: MH.bonds[b.id].p[k], vol: b.value }));
@@ -312,8 +226,13 @@ table.sp td:first-child, table.sp th:first-child { text-align: left; }
   const movMax = rows => Math.max(1, ...rows.filter(b => !b.dist && b.chgBp != null).map(b => Math.abs(b.chgBp)));
   let mov = movRows();
   let mxChg = movMax(mov);
-  const movNote = () => { const d = MH && MH.periods && MH.periods[S.per]; document.getElementById('movNote').textContent = MH ? 'крупнейшие по обороту выпуски, изм. доходности' + (d ? ' к ' + f.date(d) : '') : 'крупные выпуски (> 8 bn), изм. доходности за день'; };
-  if (MH && MH.bonds) K.seg(document.getElementById('cMov'), PER, S.per, v => { S.per = v; save(); mov = movRows(); mxChg = movMax(mov); movNote(); movT.redraw(); cv.redraw(); });
+  const movNote = () => {
+    const d = MH?.periods?.[per] || (K.source !== 'real' ? slice?.slots[per]?.date : null);
+    document.getElementById('movTitle').textContent = d ? 'Движения к ' + f.date(d) : per === '1D' ? 'Движения дня' : 'Движения';
+    document.getElementById('movNote').textContent = MH?.marketDate ? 'закрытие ' + f.date(MH.marketDate) +
+      (d ? ' · крупнейшие по обороту выпуски' : ' · нет рыночной даты сравнения') :
+      K.source !== 'real' ? 'демо · изменение доходности' : (per === '1D' && mov.length ? 'изменение доходности за день' : 'нет рыночных данных за период');
+  };
   movNote();
   const movT = K.table(document.getElementById('movers'), { viewKey: 'c09-movers',
     rowsFn: () => mov, autoFilter: false, footer: false, sort: [['chgBp', -1]], maxHeight: '420px', onRow: () => { },
@@ -327,9 +246,21 @@ table.sp td:first-child, table.sp th:first-child { text-align: left; }
     ],
   });
 
+  const strip = document.getElementById('strip'), curves = document.getElementById('curvePanel');
+  const compare = K.compareBar(document.getElementById('cmpBar'), {
+    onBusy: busy => [strip, curves, document.getElementById('movers')].forEach(el => el.classList.toggle('k-mkt-pending', busy)),
+    onChange: next => {
+      ({ history: MH, slice } = next);
+      per = next.choice.preset === 'custom' ? 'vs' : next.choice.preset;
+      mov = movRows(); mxChg = movMax(mov); movNote(); movT.redraw();
+    },
+  });
+  K.marketStrip(strip, { compare, cbr: true });
+  K.curvesPanel(curves, { compare, chartId: 'curves', modeId: 'cCurve', initialMode: S.curve });
+
   K.onFilter(() => { ym.redraw(); fm.redraw(); });
   // формат отрицательных чисел (#153): блоки рынка от фильтра книг не зависят — перерисовать их отдельно
-  K.on('numfmt', () => { strip(); sprTab(); });  // таблица movers — сама (K.table)
+  K.on('numfmt', sprTab);  // движения и рыночные виджеты обновляют свой формат
   K.commands([
     { label: 'Карта: только наши позиции', run: () => { ours.checked = S.ours = true; save(); ym.redraw(); } },
     { label: 'Карта: весь рынок', run: () => { ours.checked = S.ours = false; save(); ym.redraw(); } },

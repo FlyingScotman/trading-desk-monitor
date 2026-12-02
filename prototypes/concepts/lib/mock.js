@@ -1023,6 +1023,93 @@
   M.loadDeep = id => Promise.resolve(M.posHistory(id));
   M.hasDeep = () => true;
   M.loadMarket = () => Promise.resolve(null);
+  const demoCurveSources = [
+    ['RUB OFZ', 'RUB OFZ'], ['RUB RUONIA', 'RUB RUONIA'], ['RUB KEY', 'RUB KEY'],
+    ['USD FX', 'USD SOFR'], ['USD UST', 'USD SOFR', 0.45], ['EUR FX', 'EUR ESTR'], ['EUR AAA', 'EUR ESTR', 0.35],
+    ['CNY RUSFAR', 'CNY XCCY'], ['CNY XCCY', 'CNY XCCY', 0.18], ['CNY FX', 'CNY FWD'], ['CHF SARON', 'CHF SARON'],
+  ];
+  M.allCurves = demoCurveSources.map(([id, source, offset = 0]) => {
+    const c = M.curve[source];
+    return { ...c, id, name: id, pts: id === 'RUB OFZ' ? M.ofzCurve : c.pts.map(v => v + offset),
+      chg: id === 'RUB OFZ' ? c.chg.map((v, i) => v + M.curve['RUB RUONIA'].chg[i]) : c.chg };
+  });
+  const demoDates = businessDaysBack(520).reverse().map((date, i) => ({
+    date, runId: 520 - i, label: date + ' · демо', logic: date < '2026-09-01' ? 'demo-1' : 'demo-2',
+  }));
+  const sliceRequests = new Map();
+  M.loadSlice = function (vs) {
+    const key = vs || '';
+    if (!sliceRequests.has(key)) sliceRequests.set(key, Promise.resolve().then(() => demoSlice(vs)));
+    return sliceRequests.get(key);
+  };
+  function demoSlice(vs) {
+    const targets = { '1D': addDays(AS_OF, -1), '1W': addDays(AS_OF, -7), '1M': addMonths(AS_OF, -1),
+      '3M': addMonths(AS_OF, -3), YTD: AS_OF.slice(0, 4) - 1 + '-12-31' };
+    const cmpSlot = !vs ? '1D' : Object.hasOwn(targets, vs) ? vs : 'vs';
+    if (cmpSlot === 'vs') {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(vs) || vs > AS_OF || !Number.isFinite(+parse(vs)) || iso(parse(vs)) !== vs) {
+        throw new Error('недопустимая дата сравнения');
+      }
+      targets.vs = vs;
+    }
+    const slots = Object.fromEntries(Object.entries({ asOf: AS_OF, ...targets }).map(([key, requested]) => {
+      const entry = demoDates.find(x => x.date <= requested);
+      if (!entry) return [key, { requested, date: null, runId: null, why: 'нет прогона на ' + requested + ' или раньше' }];
+      return [key, { ...entry, requested, marketDate: entry.date,
+        ...(entry.date !== requested ? { why: 'нет прогона за ' + requested + ' — показан ' + entry.date } : {}) }];
+    }));
+    const cmp = slots[cmpSlot], shift = slot => slot.runId == null ? null : Math.sqrt(slots.asOf.runId - slot.runId);
+    const rates = [['1M', 1 / 12], ...M.buckets.flatMap((b, i) => b === '4Y' ? [] : [[b, M.pillars[i]]])];
+    const fxRate = (ccy, slot) => round(M.fx[ccy] / (1 + M.fxChgPct[ccy] * shift(slot) / 100), 6);
+    const market = slot => slot.date ? {
+      fx: ['RUB', 'USD', 'EUR', 'CNY'].map(ccy => ({ ccy, rate: fxRate(ccy, slot), rate_source: 'демо' })),
+      indices: Object.entries(M.indices).map(([name, value], i) => ({
+        index_name: name, value: round(value - (i === 0 ? 0 : (i % 3 - 1) * 0.05 * shift(slot)), 4),
+      })),
+    } : { fx: [], indices: [] };
+    const inputs = { asOf: {}, cmp: cmp.date ? {} : null }, curves = {};
+    for (const c of M.allCurves.filter(c => c.ccy !== 'CHF')) {
+      const { id, ccy } = c, fx = id.endsWith(' FX'), proxy = ['USD UST', 'EUR AAA'].includes(id);
+      const source = fx ? 'fx_input_pairs' : { 'RUB OFZ': 'kbd', 'RUB RUONIA': 'ruonia_ois', 'RUB KEY': 'key_rate_swap',
+        'USD UST': 'usd_ust_par', 'EUR AAA': 'eur_aaa_par', 'CNY RUSFAR': 'cny_rusfar_ois', 'CNY XCCY': 'cny_ruonia_xccy' }[id];
+      const entry = curves[id] = { name: id, ccy, kind: id === 'RUB OFZ' || proxy ? 'bond' : 'swap',
+        measure: 'zero_annual_from_bd', pts: {}, status: {}, lastNode: {}, flags: {} };
+      for (const [key, slot] of Object.entries(slots)) {
+        const k = shift(slot), pointsSource = fx && slot.logic === 'demo-1' ? 'futures_prices' : source;
+        const last = fx && slot.date ? addDays(slot.date, 365) : null;
+        entry.pts[key] = k == null ? null : rates.map(([b]) => {
+          const i = Math.max(0, M.buckets.indexOf(b));
+          return round(c.pts[i] - c.chg[i] * k / 100, 4);
+        });
+        entry.status[key] = k == null ? 'no_run' : 'ok';
+        entry.lastNode[key] = last;
+        entry.flags[key] = k == null ? [] : [
+          'points_source:' + pointsSource, ...(proxy ? ['proxy'] : []), ...(last ? ['extrapolated_beyond_last_node'] : []),
+        ];
+        const side = key === 'asOf' ? 'asOf' : key === cmpSlot ? 'cmp' : null;
+        if (!side || !inputs[side]) continue;
+        const info = inputs[side][id] = { points_source: pointsSource, last_node: last, status: 'ok', proxy };
+        if (fx) {
+          const clock = slot.date + 'T15:00:00Z', spot = fxRate(ccy, slot);
+          Object.assign(info, { spot: { rate: spot, source: 'демо', clock, value_date: addDays(slot.date, 1) },
+            extrapolation: 'flat-forward', nodes: [90, 180, 270, 364].map((days, i) => {
+              const points = round(spot * days / 4800, 4), mid = round(spot + points, 4);
+              return { secid: 'DEMO-' + (i + 1), kind: ccy === 'CNY' ? 'swap' : 'future', source: 'демо',
+                value_date: addDays(slot.date, days + 1), days_from_spot: days, bid: round(mid - 0.01, 4),
+                offer: round(mid + 0.01, 4), mid, points, implied_pct: entry.pts[key][i],
+                rub_fwd_pct: round(13 + i * 0.15, 2), skew_s: i * 2, update_ts: clock };
+            }), dropped: { 'DEMO-0': 'срок до расчётов слишком короткий' } });
+        } else info.quotes = ['1Y', '2Y', '5Y', '10Y'].map(tenor => {
+          const mid = entry.pts[key][rates.findIndex(([b]) => b === tenor)];
+          return { tenor, mid, bid: round(mid - 0.02, 4), ask: round(mid + 0.02, 4), end_date: addMonths(slot.date, 12 * parseInt(tenor, 10)) };
+        });
+      }
+    }
+    const notes = cmp.why ? [cmp.why] : [];
+    if (cmp.logic && cmp.logic !== slots.asOf.logic) notes.push('разные версии расчёта: ' + slots.asOf.logic + ' и ' + cmp.logic);
+    return { runId: slots.asOf.runId, asOf: AS_OF, dates: demoDates, pillars: rates.map(([, t]) => t), buckets: rates.map(([b]) => b),
+      periodOrder: Object.keys(targets), cmpSlot, slots, curves, inputs, slice: { asOf: market(slots.asOf), cmp: market(cmp) }, notes };
+  }
   M.loadCal = () => Promise.resolve(M.marketCal);
   M.loadDeriv = () => Promise.resolve(M.derivParallel());
   M.calLoading = () => false;

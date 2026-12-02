@@ -238,6 +238,9 @@
   // строится, столбцов «изм. дня» нет. В PnL от ставок (риск × сдвиг) null даёт 0 — вклада нет, как и раньше
   const nulls = () => new Array(NB).fill(null);
   const chg = id => MV[id] ? M.buckets.map((_, k) => num(MV[id][k])) : nulls();
+  M.allCurves = Object.entries(C).map(([id, c]) => ({
+    id, ccy: c.ccy || id.split(' ')[0], name: c.name || id, kind: c.kind, pts: pts(id), chg: chg(id),
+  }));
   const stub = (id, ccy, short) => { const s = srcOf(id), c = C[s];
     return hasPts(c) ? { id, ccy, name: c.name || id, short, kind: 'rate', pts: pts(s), chg: chg(s) }
       : { id, ccy, name: ccy + ' (кривой нет, риск по дюрации)', short, kind: 'rate', pts: nulls(), chg: nulls() }; };
@@ -878,14 +881,40 @@
 
   // ---------- история рынка (по запросу, один раз) ----------
   // M.marketHistory() — синхронно: null, пока M.loadMarket() не ответил (или данных нет). Кросс-курсы M.crosses — после него.
-  let market = null, marketP = null;
+  const marketPath = '../api/v1/history/market';
+  const marketRequests = new Map(), sliceRequests = new Map();
+  let market = null;
+  function marketRequest(cache, path, vs, read) {
+    const key = vs || '';  // runQ is fixed for this page
+    if (!cache.has(key)) {
+      const url = path + '?' + runQ + (key ? '&vs=' + encodeURIComponent(key) : '');
+      const pending = getJson(url);
+      const discard = () => {
+        cache.delete(key);
+        if (NET[url] === pending) delete NET[url];
+      };
+      const request = pending.then(r => {
+        if (r.error || ((path !== marketPath || key) && (r.status !== 200 || !r.body))) discard();
+        return read(r);
+      }, error => {
+        discard();
+        throw error;
+      });
+      cache.set(key, request);
+    }
+    return cache.get(key);
+  }
+  function comparisonBody(r) {
+    if (r.status !== 200 || !r.body) throw Object.assign(new Error(r.error || 'ошибка сервера ' + r.status), { gone: r.gone });
+    return r.body;
+  }
+  M.loadSlice = vs => marketRequest(sliceRequests, marketPath + '/slice', vs, comparisonBody);
   M.marketHistory = () => market;
-  M.loadMarket = function () {
-    if (marketP) return marketP;
-    return (marketP = getJson('../api/v1/history/market?' + runQ).then(r => {
+  M.loadMarket = function (vs) {
+    return marketRequest(marketRequests, marketPath, vs, r => {
+      if (vs) return comparisonBody(r);
       failed('история рынка', r);
       market = r.status === 200 ? r.body : null;
-      if (r.error) marketP = null;  // сбой: следующий вызов спросит снова
       if (market) {
         // индексы, которых нет в прогоне (RUSFAR, RUSFAR CNY, SOFR, €STR, CPI г/г), — из фиксингов хаба
         Object.entries(market.indices || {}).forEach(([k, v]) => { if (M.indices[k] == null && v.value != null) M.indices[k] = v.value; });
@@ -896,7 +925,7 @@
         [['EUR/USD', 'EUR', 'USD'], ['USD/CNY', 'USD', 'CNY']].filter(([, b, q]) => M.fx[b] && M.fx[q] && M.fx[b] !== 1 && M.fx[q] !== 1)
           .map(([pr, b, q]) => [pr, { value: M.fx[b] / M.fx[q], kind: 'run', label: 'кросс курсов прогона', chgPct: [M.fxChgPct && M.fxChgPct[b] != null && M.fxChgPct[q] != null ? ((1 + M.fxChgPct[b] / 100) / (1 + M.fxChgPct[q] / 100) - 1) * 100 : null] }]));
       return market;
-    }));
+    });
   };
 
   // ---------- потоки, рынок, ЦБ ----------

@@ -13,6 +13,7 @@ const test = require('node:test');
 const assert = require('assert');
 const fs = require('fs'), path = require('path');
 const { TEXT: RUN } = require('./fixtures/concepts_run');
+const { marketSlice } = require('./fixtures/market_slice');
 
 const pw = (() => { try { return require('/opt/node22/lib/node_modules/playwright'); } catch (e) { try { return require('playwright'); } catch (e2) { return null; } } })();
 const ROOT = path.join(__dirname, '..', '..', 'prototypes');
@@ -388,34 +389,29 @@ test('#309 и #308 в браузере', { skip: pw ? false : 'нет Playwright
       // C05 «Кривые RUB» и C09 «Кривые» (уровни): линия «вчера» есть только там, где есть «сегодня»; null − Δ давало
       // точки около 0 % (−Δ/100) — ставки здесь все выше 1 %
       for (const [file, id] of [['c05-morning-brief.html', 'curveChart'], ['c09-market.html', 'curves']]) {
-        ({ pg, ctx, errors } = await open(browser, file, { run }));
+        ({ pg, ctx, errors } = await open(browser, file, { run, api: { '/api/v1/history/market/slice': marketSlice(D) } }));
         const ser = await pg.evaluate(id => echarts.getInstanceByDom(document.getElementById(id)).getOption().series
           .filter(x => x.type === 'line').map(x => [x.name, x.data.map(v => v && typeof v === 'object' ? v.value : v)]), id);
-        assert.ok(ser.length >= 4, file + ': линии ' + ser.map(x => x[0]));
+        assert.ok(ser.length >= (file.startsWith('c09') ? 2 : 4), file + ': линии ' + ser.map(x => x[0]));
         for (const [name, d] of ser) assert.ok(d.every(v => v == null || v > 1), file + ' ' + name + ': ' + d);
         const ruo = ser.filter(x => /RUONIA/.test(x[0]));
-        assert.ok(ruo.length && ruo.every(x => x[1].every(v => v == null)), file + ': RUONIA нет — и «вчера» нет');
-        if (file.startsWith('c09')) {  // C09: «ОФЗ вчера» считается и без RUONIA (КБД − Δ ОФЗ); режимы «изм. дня» и «базис ОФЗ»
-          const ofz = ser.find(x => x[0] === 'ОФЗ')[1], ofzY = ser.find(x => /^ОФЗ /.test(x[0]))[1];
+        assert.ok(file.startsWith('c09') ? !ruo.length : ruo.length && ruo.every(x => x[1].every(v => v == null)), file + ': RUONIA нет — и «вчера» нет');
+        if (file.startsWith('c09')) {  // Уровни ОФЗ из двух срезов доступны и без RUONIA.
+          const ofzY = ser.find(x => x[0] === 'ОФЗ · D₀')[1];
           // #322: значения, а не только места null: ОФЗ вчера = КБД − ΔКБД/100; нет точки КБД или её сдвига — null
           ofzY.forEach((v, k) => {
             if (KBD[k] == null || MV['RUB OFZ'][k] == null) assert.strictEqual(v, null, 'C09 ОФЗ вчера ' + k + ': ' + ofzY);
             else assert.ok(Math.abs(v - (KBD[k] - MV['RUB OFZ'][k] / 100)) < 1e-9, 'C09 ОФЗ вчера ' + k + ': ' + v + ' vs ' + (KBD[k] - MV['RUB OFZ'][k] / 100));
           });
-          // «изм. дня»: столбцы — сдвиги прогона; где сдвига нет (RUONIA целиком, КБД в одном бакете) — пропуск, а не 0
-          await pg.locator('#cCurve button', { hasText: 'изм. дня' }).click(); await pg.waitForTimeout(200);
-          const chg = await pg.evaluate(() => echarts.getInstanceByDom(document.getElementById('curves')).getOption().series.map(x => [x.name, x.data]));
-          const want = { 'ОФЗ': MV['RUB OFZ'], RUONIA: MV['RUB RUONIA'], 'КС': MV['RUB KEY'] };
-          assert.strictEqual(chg.length, 3, 'C09 изм. дня: ' + chg.map(x => x[0]));
-          for (const [name, d] of chg) {
-            const w = want[name.split(' ')[0]];
-            d.forEach((v, k) => assert.strictEqual(v, w && w[k] != null ? w[k] : null, 'C09 изм. дня ' + name + ' ' + k + ': ' + d));
-          }
-          await pg.locator('#cCurve button', { hasText: 'базис ОФЗ' }).click(); await pg.waitForTimeout(200);
+          // Для изменения нужна точка ОФЗ в обоих срезах.
+          await pg.locator('#cCurve button', { hasText: 'Δ б.п.' }).click(); await pg.waitForTimeout(200);
+          const chg = await pg.evaluate(() => echarts.getInstanceByDom(document.getElementById('curves')).getOption().series.map(x => [x.name, x.data.map(v => v?.value ?? null)]));
+          assert.deepEqual(chg.map(x => x[0]), ['ОФЗ']);
+          assert.deepEqual(chg[0][1], MV['RUB OFZ'].map((v, k) => KBD[k] == null ? null : v));
+          await pg.locator('#cCurve button', { hasText: 'Базис' }).click(); await pg.waitForTimeout(200);
           const bas = await pg.evaluate(() => echarts.getInstanceByDom(document.getElementById('curves')).getOption().series
             .map(x => [x.name, x.data.map(v => v && typeof v === 'object' ? v.value : v)]));
-          const today = bas.find(x => /базис/.test(x[0]))[1], yest = bas.find(x => x[0] === 'вчера')[1];
-          assert.ok(yest.every((v, k) => (v == null) === (today[k] == null)), 'C09 базис: «вчера» только там, где есть «сегодня»: ' + yest);
+          assert.deepEqual(bas, [], 'базис нельзя построить без RUONIA');
         }
         assert.deepStrictEqual(errors, [], file);
         await ctx.close();

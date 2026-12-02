@@ -197,10 +197,10 @@ const labelAt = b => {
 };
 
 t('#349: C09 «базис ОФЗ − RUONIA» — подпись у конца столбца (K.barEnd, вертикальный) и место под неё (barFit)', () => {
-  const c09 = jsCode(P('c09-market.html'));
-  const b = barSeries(c09).find(x => x.includes("'базис ОФЗ − RUONIA'"));
-  assert.ok(b && b.includes('label: K.barEnd(v, true)'), b);
-  assert.ok(/barFit: true, tooltip: \{ trigger: 'axis', valueFormatter: v => f\.bp\(v\)/.test(c09), 'barFit у графика базиса');
+  const common = jsCode(P('lib/market-curves.js'));
+  assert.ok(common.includes("name: 'базис ОФЗ − RUONIA', type: 'bar'"));
+  assert.ok(common.includes('label: K.barEnd(d.value, true)'));
+  assert.ok(common.includes('base.barFit = true'), 'barFit у графика базиса');
 });
 
 t('#349: бары с подписью справа или сверху — только через K.barEnd; проверка видит \'top\' и многострочные описания', () => {
@@ -222,7 +222,7 @@ t('#349: бары с подписью справа или сверху — то�
     });
   });
   // C06 (3), C09 (1), C13 (2), разбор K.drill (1)
-  assert.deepStrictEqual(found.sort(), ['c06-launchpad.html', 'c06-launchpad.html', 'c06-launchpad.html', 'c09-market.html', 'c13-issuers.html', 'c13-issuers.html', 'lib/kit.js']);
+  assert.deepStrictEqual(found.sort(), ['c06-launchpad.html', 'c06-launchpad.html', 'c06-launchpad.html', 'c13-issuers.html', 'c13-issuers.html', 'lib/kit.js']);
 });
 
 t('#347: K.groupTotal — «—» (null), если ни одно слагаемое не посчитано, есть NaN или nullable-столбец пуст', () => {

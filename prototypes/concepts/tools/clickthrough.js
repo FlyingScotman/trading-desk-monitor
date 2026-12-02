@@ -1,7 +1,7 @@
 // Щёлкнуть каждую вкладку (.k-tabs button) и каждый переключатель (.k-seg button) каждой страницы, собрать ошибки консоли.
 // node prototypes/concepts/tools/clickthrough.js [--base http://127.0.0.1:8199/concepts/] [page.html ...]
 // --login USER:PASSWORD: sign in first (desk serve with sign-in on, backend api/auth.py); the pages share the session
-const { chromium } = require('/opt/node22/lib/node_modules/playwright');
+const { chromium } = (() => { try { return require('/opt/node22/lib/node_modules/playwright'); } catch (e) { return require('playwright'); } })();
 const path = require('path'), fs = require('fs');
 const dir = path.resolve(__dirname, '..');
 let pages = process.argv.slice(2), base = null;
