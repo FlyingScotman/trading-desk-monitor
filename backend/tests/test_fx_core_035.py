@@ -90,12 +90,12 @@ def test_fx_inputs_from_the_14_snapshot(ctx):
     lin = fx.lineage["curves"]
     assert lin["CNY FX"]["swaps"] == ["CNYRUBTODTOM:TOD/TOM", "CNYRUB_TOM1D:TOM/SPT"]
     assert lin["CNY FX"]["futures"] == ["CRZ6"] and "anchor" not in lin["CNY FX"]
-    assert lin["USD FX"]["futures"] == ["SiZ6"] and lin["USD FX"]["anchor"].startswith("assumed")
+    assert lin["USD FX"]["futures"] == ["SiZ6"] and lin["USD FX"]["anchor"].startswith("flat-backward")
     assert lin["CNY XCCY"]["status"] == "ok" and lin["EUR FX"]["status"] == "missing"
     # the implied curve reprices the future: the outright at its delivery date is its settlement price
     c = fx.curves["CNY FX"].curve
     rub = next(e.curve for e in ctx.core_market.curves if e.curve_id == RUONIA_OIS_CURVE_ID)
-    d = date(2026, 12, 17)
+    d = date(2026, 12, 18)
     fwd = cny.rub_per_unit * (c.discount_factor(d) / c.discount_factor(cny.value_date)) / (
         rub.discount_factor(d) / rub.discount_factor(cny.value_date))
     assert fwd == pytest.approx(12.746, abs=1e-9)
@@ -117,7 +117,7 @@ def test_rub_books_keep_their_core_inputs(ctx):
 # --- FX derivatives from terms --------------------------------------------------------------------------------
 
 BOOK = [
-    terms("T1", "CNY", "RUB", "buy", 10e6, 127.46e6, "2026-12-17", contract_rate=12.746),  # at the future's price
+    terms("T1", "CNY", "RUB", "buy", 10e6, 127.46e6, "2026-12-18", contract_rate=12.746),  # at the future's price
     terms("T2", "USD", "RUB", "sell", 1e6, 86e6, "2027-01-20", ndf=True, settle_ccy="RUB", fixing_date="2027-01-18",
           fixing_source="ЦБ"),
     terms("T3", "CNY", "RUB", "buy", 50e6, 625e6, "2026-10-16", product_kind="fx_swap", leg_id="near"),
@@ -248,7 +248,7 @@ def test_plan_links_rows_to_their_trades_and_flags_the_rest(ctx):
     row = tdm_run.direct_row(ctx, "FXB", "FXB|T1", t1, extra["FXB|T1"], None)
     assert row["instr_type"] == "FX" and row["extra"]["valuation"] == "computed"
     assert set(row["risk"]) == {"RUB RUONIA", "CNY FX"} and row["fx_delta"] == {"CNY": t1.valuation.fx_delta["CNY"]}
-    assert row["gamma"] and row["extra"]["legs"][0]["value_date"] == "2026-12-17"
+    assert row["gamma"] and row["extra"]["legs"][0]["value_date"] == "2026-12-18"
     old = tdm_run.direct_row(ctx, "FXB", "FXB|NOTERMS", nt, extra["FXB|NOTERMS"], None)
     assert old["fx_delta"] == {"USD": 2e6} and old["extra"]["fx_delta_basis"].startswith("notional")
     # the Taylor payload: FX per 1 % at each currency's own rate (a cross has two)

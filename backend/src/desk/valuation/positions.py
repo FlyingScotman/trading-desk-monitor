@@ -47,9 +47,10 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
 
-from rub_fixed_income import RISK_BUCKETS, RISK_PILLARS
+from rub_fixed_income import RISK_BUCKETS, RISK_PILLARS, CalendarRangeError
 from rub_fixed_income.cds import CdsCurveCache
 
+from ..curves import fx as fxcurves
 from ..inbox.schema import load_schema, norm_ccy
 from ..marketdata import manual_cds
 from ..marketdata.adapter import bond_currency, ccy_code
@@ -566,7 +567,14 @@ def _future_terms(ctx: EodContext, x: dict[str, Any], expiry: date, amount: floa
     quote = matches[0]
     if "price" not in quote:
         raise dv.NotValued("no_future_quote", f"нет котировки FORTS {pair} для {quote['secid']} (лот {lot:g})")
-    return dv.FutureTerms(quote["secid"], ccy, expiry, lot, contracts, quote["price"])
+    cal = ctx.fx.calendars.get(ccy)
+    ltd = quote.get("last_trade_date")
+    try:
+        vd = fxcurves.future_value_date(date.fromisoformat(ltd), cal) if ltd and cal is not None else None
+    except (CalendarRangeError, ValueError):
+        vd = None
+    # The matched mark still pays variation margin even when risk cannot be priced on a TOM date.
+    return dv.FutureTerms(quote["secid"], ccy, expiry, lot, contracts, quote["price"], vd)
 
 
 def _core_outcome(v: BondValuation, result: Any) -> Outcome:

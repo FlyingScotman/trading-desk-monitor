@@ -10,23 +10,23 @@
   CH_ZURICH), each present in the static snapshot.
 - **FX-implied curves** (``<CCY> FX``, spec ``<ccy>_fx_implied_v1``): the CETS swap points of the currency (``fx_swaps``,
   1.4) chained from the spot, plus the dated FORTS FX futures past the last swap (setting ``fx_implied_futures``, on)
-  as outrights at their delivery date (none of them when the synchronous points below are taken). The built curves
-  go in ``core_market`` for bond valuation and Flash PnL. FX products get the original ``FxImpliedCurveRequest``
-  on the RUONIA OIS curve via ``EodContext.fx_risk_market``. Core 0.47 bootstraps the FX-implied curve once per job
-  using the base RUB curve.
+  as outrights on TOM of the last trading day (none when the synchronous points below are taken). The built curves
+  go in ``core_market`` for bond valuation and Flash PnL. FX products get the same ``FxImpliedCurveRequest``
+  via ``EodContext.fx_risk_market``. Core bootstraps it once per job on the base RUB curve.
   **Synchronous points** (hub contract 1.9, dataset ``fx_input_pairs``, TDM#729): the hub's group of a currency is one
   spot observation and, in the same minute, the best bid and offer of the first four quarterly FORTS futures, each on its
   own clock. Only the **points** are taken from it: ``mid(future) - mid(spot)`` of that minute, as
-  ``FxSwapPointsQuote(near = the run's spot date, far = the future's last delivery date)`` chained from the run's own
+  ``FxSwapPointsQuote(near = the run's spot date, far = TOM of the last trading day)`` chained from the run's own
   spot (``FxSpot`` and the run's rate are not changed; label ``fx_input_pairs:<ticker>``). The spot's mid is the half-sum
   of its bid and offer (USD, EUR: NTPro indicative) or its last price (CNY: the exchange's ``CNYRUB_TOM``). Rules,
   provisional constants above (``FX_INPUT_*``): the spot's clock is on the business date (Moscow) and its prices are
   positive (offer not below bid); an ``intraday`` cut does not take a spot older than ``FX_INPUT_MAX_SPOT_AGE_SECONDS``
   (an end-of-day cut is not checked); a future is taken with a positive bid below its offer, an update clock not after
   the spot's and at most ``FX_INPUT_MAX_SKEW_SECONDS`` before it, a spread within ``FX_INPUT_MAX_SPREAD``, no reason from
-  the hub, a delivery date after the run's spot date and not already quoted by an exchange swap (the exchange's quote
-  stays). No usable future, or a group that is not usable: the curve as before, ``fx_input_group`` of its lineage says
-  why. CNY takes the group only when the cut has no exchange swap points (``FX_INPUT_ONLY_WITHOUT_SWAPS``).
+  the hub, a value date at least 30 calendar days after the run's spot date and not already quoted by an exchange
+  swap. When the group spot has a settlement date it must match the run's spot date. Without a usable group,
+  ``fx_input_group`` of the lineage says why. CNY takes the group only when the cut has no exchange swap points
+  (``FX_INPUT_ONLY_WITHOUT_SWAPS``).
   **Past the group** (TDM#733, owner's decision of 2026-11-13, option B): when the points are taken, the futures of
   ``futures_prices`` / ``futures_prices_intraday`` are **not used at all**, neither those on or before the last point's
   date nor the farther ones (a settlement price beside synchronous points would put the gap between the run's spot and
@@ -40,8 +40,9 @@
   source, clock, mid and age, ``nodes_used``, ``nodes_dropped`` ticker -> reason) when taken; else ``fx_input_group``
   ``status = not_used`` and ``reason`` (the hub's stale reasons of the dataset such as ``no_completed_capture``, an
   unusable spot, CNY's exchange swaps, ...). A snapshot of a hub before 1.9 (no dataset) leaves the key out and the curve
-  built from swap points and futures. The date of a future is still its ``last_del_date`` (the day after the last trading
-  day is TDM#730).
+  built from swap points and futures. Both futures sources use TOM of ``last_trade_date`` on the run's spot calendar
+  and the same 30-day minimum (TDM#730). Without a TOD/TOM swap the first post-spot forward is extrapolated back to
+  the curve date.
 - **CNY XCCY** (``CNY XCCY``, ``cny_ruonia_xccy_v1``): the hub's ``cny_ruonia_xccy`` par quotes (percent, divided by
   100) bootstrapped by core ``bootstrap_xccy_curve`` on RUONIA OIS (MOEX XCS CNYRUB terms; the joint SPFI, MOSCOW,
   BEIJING and RUONIA calendar; the notional rate is the spot, provisional). It discounts CNY bonds when CNY RUSFAR is absent.
@@ -92,6 +93,7 @@ fallback (a bond's ladder, an FX forward's report value), the rest of the book i
 from __future__ import annotations
 
 import calendar as _pycal
+import math
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -116,6 +118,7 @@ from rub_fixed_income import (
     FxSwapPointsQuote,
     IndexFixingEntry,
     IndexFixings,
+    InvalidTerms,
     MarketSnapshot,
     ParYieldCurveRequest,
     ParYieldQuote,
@@ -126,6 +129,7 @@ from rub_fixed_income import (
     bootstrap_xccy_curve,
     fx_implied_spec_id,
     fx_value_date,
+    implied_outrights,
     joint_calendar,
     resolve_tenor,
     xcs_cnyrub_convention,
@@ -230,6 +234,8 @@ FX_INPUT_MAX_SKEW_SECONDS = Decimal(300)
 (``update_skew_seconds``, spot minus update; never after it)."""
 FX_INPUT_MAX_SPREAD = Decimal("0.005")
 """**Provisional** (TDM#729): a future whose best offer minus bid is more than this share of its mid is not taken."""
+FX_FUTURE_MIN_DAYS = 30
+"""Minimum calendar days from spot to a futures node (TDM#730)."""
 
 
 def implied_curve_id(ccy: str) -> str:
@@ -238,6 +244,18 @@ def implied_curve_id(ccy: str) -> str:
 
 def fx_calendar_id(ccy: str) -> str:
     return f"FX:{ccy}"
+
+
+def future_value_date(last_trade_date: date, cal: BusinessCalendar) -> date:
+    """Value date of the TOM rate referenced by final futures settlement."""
+    return fx_value_date(last_trade_date, "TOM", cal)
+
+
+def _future_node_why(value_date: date, spot_date: date) -> str:
+    days = (value_date - spot_date).days
+    if days < FX_FUTURE_MIN_DAYS:
+        return f"value date {value_date} is {days}d from spot (< {FX_FUTURE_MIN_DAYS}d)"
+    return ""
 
 
 @dataclass(frozen=True)
@@ -312,7 +330,9 @@ class FxMarket:
     """By curve ID: the quotes a curve of ``curves`` is built from (``XCCY_CURVE_ID``: ``XccyCurveBootstrapRequest``; a
     proxy: ``ParYieldCurveRequest``), for core's risk in quotes (module docstring, "Quote curves")."""
     implied_requests: dict[str, CurveEntry] = field(default_factory=dict)
-    """FX-implied bootstrap requests by curve ID, used for FX derivatives regardless of quote risk settings."""
+    """The bootstrap requests used to build the FX-implied curves, also used for FX derivative risk."""
+    calendars: dict[str, BusinessCalendar] = field(default_factory=dict)
+    """Spot settlement calendars by currency."""
 
     def curve(self, ccy: str, kind: str) -> ForeignCurve | None:
         return next((c for c in self.curves.values() if c.ccy == ccy and c.kind == kind), None)
@@ -348,10 +368,11 @@ def _spot_rate(market: Any, ccy: str, rates_in: dict[str, tuple[float, str] | No
     return rates_in.get(ccy)
 
 
-def _swap_quotes(market: Any, ccy: str, cal: BusinessCalendar, bd: date) -> tuple[list, dict[str, str], date | None]:
+def _swap_quotes(market: Any, ccy: str, cal: BusinessCalendar, bd: date
+                 ) -> tuple[list[FxSwapPointsQuote], dict[str, str], dict[str, dict[str, Any]]]:
     """FxSwapPointsQuote of the currency's CETS swaps (one per far date), the dropped ones with the reason and the
-    last far date."""
-    quotes, dropped, far_dates = [], {}, {}
+    source data for each accepted quote."""
+    quotes, dropped, far_dates, inputs = [], {}, {}, {}
     for r in market.fx_swap_quotes(ccy):
         near_code, far_code = r["near_leg"].upper(), r["far_leg"].upper()
         label = f"{r['secid']}:{near_code}/{far_code}"
@@ -375,7 +396,8 @@ def _swap_quotes(market: Any, ccy: str, cal: BusinessCalendar, bd: date) -> tupl
             continue
         far_dates[far] = label
         quotes.append(FxSwapPointsQuote(label, near, far, r["points"]))
-    return quotes, dropped, max(far_dates, default=None)
+        inputs[label] = {"kind": "swap", "source": "fx_swaps", "secid": r["secid"], "mid": None}
+    return quotes, dropped, inputs
 
 
 def points_source_family(source: str) -> str:
@@ -401,9 +423,10 @@ class FxImpliedInputsMissing(rates.RatesInputError):
     """No swap point, group point or future to build ``<ccy> FX`` from. ``group``: what the lineage's ``fx_input_group``
     says (None: the snapshot has no such dataset), kept in the lineage of the curve that is not built."""
 
-    def __init__(self, message: str, group: dict[str, Any] | None = None) -> None:
+    def __init__(self, message: str, group: dict[str, Any] | None, dropped: dict[str, str]) -> None:
         super().__init__(message)
         self.group = group
+        self.dropped = dropped
 
 
 class FxImpliedBuildError(ValueError):
@@ -443,17 +466,12 @@ def _input_spot_mid(g: FxInputGroup, bd: date) -> tuple[Decimal | None, str]:
     return (s.bid + s.offer) / 2, ""
 
 
-def _input_node_why(n: FxInputNode, g: FxInputGroup, spot_date: date, taken: dict[date, str]) -> str:
-    """Why a future of the group is not taken (module docstring), "" when it is: the hub's own reasons; no ticker or
-    delivery date, or not after the run's spot date; no positive bid below the offer; no update time, or after the spot's;
-    the update skew outside ``0..FX_INPUT_MAX_SKEW_SECONDS``; a spread above ``FX_INPUT_MAX_SPREAD`` of the mid; a date
-    another point already fixes (``taken``: date -> label)."""
+def _input_node_why(n: FxInputNode, g: FxInputGroup, vd: date, spot_date: date, taken: dict[date, str]) -> str:
+    """Why a dated future of the group is not taken, or "" when it is."""
     if n.reasons:
         return "hub: " + ", ".join(n.reasons)
-    if not n.secid or n.last_del_date is None:
-        return "no ticker or delivery date"
-    if n.last_del_date <= spot_date:
-        return f"delivery {n.last_del_date} not after the spot date {spot_date}"
+    if why := _future_node_why(vd, spot_date):
+        return why
     if n.bid is None or n.offer is None or n.bid <= 0 or n.offer <= n.bid:
         return "no positive bid below the offer"
     if n.update_ts is None:
@@ -468,22 +486,23 @@ def _input_node_why(n: FxInputNode, g: FxInputGroup, spot_date: date, taken: dic
     spread = (n.offer - n.bid) / ((n.bid + n.offer) / 2)
     if spread > FX_INPUT_MAX_SPREAD:
         return f"spread {float(spread):.2%} above {float(FX_INPUT_MAX_SPREAD):.2%}"
-    if n.last_del_date in taken:
-        return f"date {n.last_del_date} already quoted by {taken[n.last_del_date]}"
+    if vd in taken:
+        return f"date {vd} already quoted by {taken[vd]}"
     return ""
 
 
-def _input_points(market: Any, ccy: str, spot: FxSpot, bd: date, options: FxOptions, exchange: list[FxSwapPointsQuote]
-                  ) -> tuple[list[FxSwapPointsQuote], dict[str, Any] | None]:
+def _input_points(market: Any, ccy: str, spot: FxSpot, cal: BusinessCalendar, bd: date, options: FxOptions,
+                  exchange: list[FxSwapPointsQuote]
+                  ) -> tuple[list[FxSwapPointsQuote], dict[str, Any] | None, dict[str, dict[str, Any]]]:
     """The forward points of the currency's FX input group (module docstring) as swap points from the
     run's spot date, and the lineage's ``fx_input_group``: used (the group's identity, its spot and the futures taken or
     left out) or ``not_used`` with the reason. A snapshot without the dataset (a hub before contract 1.9) gives no points
-    and no entry. ``exchange``: the CETS swap points of the currency (their dates are the exchange's and stay)."""
+    and no entry. Also returns the source data by accepted quote label."""
     if not market.has_fx_input_pairs:
-        return [], None
+        return [], None, {}
 
-    def unused(why: str, **more: Any) -> tuple[list[FxSwapPointsQuote], dict[str, Any]]:
-        return [], {"status": "not_used", "reason": why, **more}
+    def unused(why: str, **more: Any) -> tuple[list[FxSwapPointsQuote], dict[str, Any], dict[str, dict[str, Any]]]:
+        return [], {"status": "not_used", "reason": why, **more}, {}
 
     if not options.implied_futures:
         return unused("setting fx_implied_futures is off")
@@ -491,6 +510,8 @@ def _input_points(market: Any, ccy: str, spot: FxSpot, bd: date, options: FxOpti
     g = pick.group
     if g is None:
         return unused(pick.why_none)
+    if g.spot.settle_date is not None and g.spot.settle_date != spot.value_date:
+        return unused(f"group spot settlement date {g.spot.settle_date} differs from run spot date {spot.value_date}")
     if ccy in FX_INPUT_ONLY_WITHOUT_SWAPS and exchange:
         return unused(f"{ccy} has exchange swap points in the cut: {', '.join(q.label for q in exchange)}")
     if market.snapshot.cut_type == "intraday":
@@ -505,32 +526,46 @@ def _input_points(market: Any, ccy: str, spot: FxSpot, bd: date, options: FxOpti
     for q in exchange:
         taken[q.far_date] = q.label
         taken.setdefault(q.near_date, q.label)
-    quotes, used, dropped = [], [], {}
+    quotes, used, dropped, inputs = [], [], {}, {}
     for n in sorted(g.nodes, key=lambda n: n.position):
         name = n.secid or f"position {n.position}"
-        if reason := _input_node_why(n, g, spot.value_date, taken):
+        if not n.secid or n.last_trade_date is None:
+            dropped[name] = "no ticker" if not n.secid else "no last_trade_date"
+            continue
+        try:
+            vd = future_value_date(n.last_trade_date, cal)
+        except CalendarRangeError as e:
+            dropped[name] = f"value date: {e}"
+            continue
+        if reason := _input_node_why(n, g, vd, spot.value_date, taken):
             dropped[name] = reason
             continue
-        assert n.secid and n.last_del_date and n.bid is not None and n.offer is not None  # _input_node_why checked
+        assert n.bid is not None and n.offer is not None and n.update_ts is not None and n.update_skew_seconds is not None
+        future_mid = (n.bid + n.offer) / 2
         label = f"{FX_INPUT_DATASET}:{n.secid}"
-        quotes.append(FxSwapPointsQuote(label, spot.value_date, n.last_del_date, float((n.bid + n.offer) / 2 - mid)))
-        taken[n.last_del_date] = label
+        quotes.append(FxSwapPointsQuote(label, spot.value_date, vd, float(future_mid - mid)))
+        taken[vd] = label
         used.append(n.secid)
+        inputs[label] = {"kind": "points", "source": FX_INPUT_DATASET, "secid": n.secid,
+                         "last_trade_date": n.last_trade_date.isoformat(), "bid": float(n.bid),
+                         "offer": float(n.offer), "mid": float(future_mid), "spot_mid": float(mid),
+                         "update_ts": n.update_ts.isoformat(), "skew_s": float(n.update_skew_seconds)}
     if not quotes:
         return unused("no usable future in the group", nodes_dropped=dropped)
     return quotes, {
         "status": "used", "run_id": g.run_id, "content_sha256": g.content_sha256, "known_at": g.known_at.isoformat(),
         "spot_source": g.spot.source, "spot_quote_ts": g.spot.quote_ts.isoformat() if g.spot.quote_ts else None,
         "spot_mid": str(mid), "spot_age_seconds_at_cut": None if g.spot_age_seconds_at_cut is None
-        else str(g.spot_age_seconds_at_cut), "nodes_used": used, "nodes_dropped": dropped}
+        else str(g.spot_age_seconds_at_cut), "nodes_used": used, "nodes_dropped": dropped}, inputs
 
 
 def _implied(market: Any, ccy: str, spot: FxSpot, cal: BusinessCalendar, rub: DiscountCurve, bd: date,
              options: FxOptions) -> tuple[FxImpliedCurveRequest, DiscountCurve, dict[str, Any]]:
-    exchange, swap_dropped, last = _swap_quotes(market, ccy, cal, bd)
-    points, group = _input_points(market, ccy, spot, bd, options, exchange)
+    exchange, swap_dropped, swap_inputs = _swap_quotes(market, ccy, cal, bd)
+    points, group, group_inputs = _input_points(market, ccy, spot, cal, bd, options, exchange)
     try:
-        return _implied_from(market, ccy, spot, rub, bd, options, exchange, swap_dropped, last, points, group)
+        return _implied_from(market, ccy, spot, cal, rub, bd, options, exchange, swap_dropped, points, group,
+                             swap_inputs | group_inputs)
     except rates.RatesInputError:  # nothing to build from: ``FxImpliedInputsMissing`` carries the group itself
         raise
     except (CoreRejection, ValueError) as e:
@@ -542,7 +577,7 @@ def _implied(market: Any, ccy: str, spot: FxSpot, cal: BusinessCalendar, rub: Di
         group = {**(group or {}), "status": "not_used",
                  "reason": f"the curve with the group's points did not build: {e}"}
     try:
-        return _implied_from(market, ccy, spot, rub, bd, options, exchange, swap_dropped, last, [], group)
+        return _implied_from(market, ccy, spot, cal, rub, bd, options, exchange, swap_dropped, [], group, swap_inputs)
     except rates.RatesInputError:
         raise
     except (CoreRejection, ValueError) as e:
@@ -558,47 +593,122 @@ def _tail_lineage(curve: DiscountCurve) -> dict[str, Any]:
     return {}
 
 
-def _implied_from(market: Any, ccy: str, spot: FxSpot, rub: DiscountCurve, bd: date, options: FxOptions,
-                  exchange: list[FxSwapPointsQuote], swap_dropped: dict[str, str], last: date | None,
-                  points: list[FxSwapPointsQuote], group: dict[str, Any] | None
+def _short_end_anchor(spot: FxSpot, rub: DiscountCurve, bd: date, outrights: dict[date, float]
+                      ) -> tuple[FxSwapPointsQuote, str]:
+    s = spot.value_date
+    first = min((d for d in outrights if d > s), default=None)
+    if first is None:
+        raise InvalidTerms("no outright after spot to extrapolate the TOD/TOM anchor")
+    tau = CurveConvention().time_day_count.year_fraction
+    rub_spot = rub.discount_factor(s)
+    ratio = (outrights[first] / spot.rub_per_unit) * rub.discount_factor(first) / rub_spot
+    term = tau(s, first)
+    if not math.isfinite(ratio) or ratio <= 0 or term <= 0:
+        raise InvalidTerms(f"invalid forward from spot {s} to {first} for the TOD/TOM anchor")
+    # log(DF_f(s)) = log(ratio) * tau(bd, s) / tau(s, first).
+    try:
+        rub_over_foreign = rub_spot * math.exp(-math.log(ratio) * tau(bd, s) / term)
+    except OverflowError as e:
+        raise InvalidTerms(f"forward from spot {s} to {first} is out of range for the TOD/TOM anchor") from e
+    pts = spot.rub_per_unit * (1.0 - rub_over_foreign)
+    return FxSwapPointsQuote("anchor:TOD/TOM", bd, s, pts), f"flat-backward from first node {first} (no TOD/TOM swap)"
+
+
+def _node_lineage(quote: FxSwapPointsQuote | FxOutrightQuote, source: dict[str, Any], outrights: dict[date, float],
+                  spot: FxSpot, rub: DiscountCurve, curve: DiscountCurve) -> dict[str, Any]:
+    s = spot.value_date
+    if isinstance(quote, FxSwapPointsQuote):
+        vd = quote.far_date
+        dates = {"near": quote.near_date.isoformat(), "far": vd.isoformat()}
+        points = quote.points
+    else:
+        vd, dates = quote.value_date, {}
+        points = quote.outright - spot.rub_per_unit
+    outright = outrights[vd]
+    days = (vd - s).days
+    implied_pct = rub_fwd_pct = None
+    if days > 0:
+        tau = DayCount.ACT_365_FIXED.year_fraction(s, vd)
+        rub_ratio = rub.discount_factor(s) / rub.discount_factor(vd)
+        implied_pct = ((spot.rub_per_unit / outright) * rub_ratio - 1) / tau * 100
+        rub_fwd_pct = (rub_ratio - 1) / tau * 100
+    return {
+        "label": quote.label, **dates, "value_date": vd.isoformat(), "days_from_spot": days,
+        "last_trade_date": None, "bid": None, "offer": None, "spot_mid": spot.rub_per_unit,
+        "update_ts": None, "skew_s": None, **source, "points": points, "outright": outright,
+        "implied_pct": implied_pct, "rub_fwd_pct": rub_fwd_pct, "df": curve.discount_factor(vd),
+    }
+
+
+def _implied_from(market: Any, ccy: str, spot: FxSpot, cal: BusinessCalendar, rub: DiscountCurve, bd: date,
+                  options: FxOptions, exchange: list[FxSwapPointsQuote], swap_dropped: dict[str, str],
+                  points: list[FxSwapPointsQuote], group: dict[str, Any] | None, inputs: dict[str, dict[str, Any]]
                   ) -> tuple[FxImpliedCurveRequest, DiscountCurve, dict[str, Any]]:
-    """The curve of ``_implied`` from the exchange's swap points ``exchange`` (last far date ``last``), the group's
+    """The curve of ``_implied`` from the exchange's swap points, the group's
     ``points`` and the futures past the last swap point. With the points (TDM#733) no future is taken: the curve ends at
     the last point and core extends it flat-forward; every future left out is in ``dropped`` with the reason. Without
     them (none) the curve is as before: the futures past the last swap point, the far ones included."""
     quotes, dropped = list(exchange), dict(swap_dropped)
+    last = max((q.far_date for q in exchange), default=None)
     last_points = max((q.far_date for q in points), default=None)
     futures, used, source, none = [], [], None, ""
+    future_inputs: dict[str, dict[str, Any]] = {}
+    future_dates: dict[date, str] = {}
     if options.implied_futures:
         found = market.fx_future_quotes(ccy)  # one contract per delivery date, the end of day's or the intraday cut's
         source, none = found.source, found.why_none
         dropped.update(found.dropped)
         for f in found.rows:
-            d = date.fromisoformat(f["last_del_date"])
-            why = ("future before the last swap point" if last is not None and d <= last else
-                   "future on or before the spot date" if d <= spot.value_date else
-                   f"future not after the last {FX_INPUT_DATASET} point" if last_points is not None and d <= last_points
-                   else f"future past the last {FX_INPUT_DATASET} point ({last_points.isoformat()}): "
-                        "the curve ends there, flat-forward beyond" if last_points is not None else "")
-            if why:
-                dropped[f["secid"]] = why
+            secid = f["secid"]
+            if not f.get("last_trade_date"):
+                dropped[secid] = "no last_trade_date"
                 continue
-            futures.append(FxOutrightQuote(f["secid"], d, f["price"]))
+            try:
+                ltd = date.fromisoformat(f["last_trade_date"])
+                d = future_value_date(ltd, cal)
+            except (CalendarRangeError, ValueError) as e:
+                dropped[secid] = f"value date: {e}"
+                continue
+            why = _future_node_why(d, spot.value_date)
+            if not why and last is not None and d <= last:
+                why = "future before the last swap point"
+            if not why and last_points is not None:
+                why = (f"future not after the last {FX_INPUT_DATASET} point" if d <= last_points else
+                       f"future past the last {FX_INPUT_DATASET} point ({last_points}): "
+                       "the curve ends there, flat-forward beyond")
+            if not why and d in future_dates:
+                why = f"date {d} already quoted by {future_dates[d]}"
+            if why:
+                dropped[secid] = why
+                continue
+            futures.append(FxOutrightQuote(secid, d, f["price"]))
+            future_dates[d] = secid
             used.append(f)
+            future_inputs[secid] = {
+                "kind": "future", "source": "futures_prices_intraday" if source == "intraday" else "futures_prices",
+                "secid": secid, "last_trade_date": ltd.isoformat(), "mid": f["price"],
+                "bid": float(f["bid_rub_per_unit"]) if f.get("bid_rub_per_unit") is not None else None,
+                "offer": float(f["offer_rub_per_unit"]) if f.get("offer_rub_per_unit") is not None else None,
+                "update_ts": f.get("quote_ts"),
+            }
     if not quotes and not points and not futures:
         why = "; ".join(f"{k}: {v}" for k, v in list(dropped.items())[:6])
         more = f" (+{len(dropped) - 6} more)" if len(dropped) > 6 else ""
         raise FxImpliedInputsMissing(f"{bd}: no {ccy} swap point or future in the snapshot"
-                                     + (f"; left out: {why}{more}" if dropped else f"; {none}" if none else ""), group)
-    anchor = None
+                                     + (f"; left out: {why}{more}" if dropped else f"; {none}" if none else ""),
+                                     group, dropped)
+    curve_quotes = quotes + points + futures
+    outrights = dict(implied_outrights(spot.rub_per_unit, spot.value_date, curve_quotes))
+    anchor, anchor_nodes = None, []
     if spot.value_date > bd and not any(q.near_date == bd for q in quotes):
-        # No TOD/TOM swap (USD, EUR: futures only): the foreign rate from the business date to the spot date is
-        # taken as 0, so the TOD/TOM points are S x (1 - DF_rub(spot)) (provisional, DECISIONS: FX-implied anchor).
-        pts = spot.rub_per_unit * (1.0 - rub.discount_factor(spot.value_date))
-        quotes.insert(0, FxSwapPointsQuote("anchor:TOD/TOM", bd, spot.value_date, pts))
-        anchor = "assumed: no TOD/TOM swap, foreign rate 0 from the business date to the spot date"
+        q, anchor = _short_end_anchor(spot, rub, bd, outrights)
+        quotes.insert(0, q)
+        anchor_nodes.append({"label": q.label, "kind": "anchor", "near": bd.isoformat(),
+                             "far": spot.value_date.isoformat(), "points": round(q.points, 6), "rule": anchor})
     request = FxImpliedCurveRequest(ccy, bd, rates.RUONIA_OIS_CURVE_ID, tuple(quotes + points + futures))
     curve = request.build(rub, spot.rub_per_unit, spot.value_date)
+    node_inputs = inputs | future_inputs
+    nodes = anchor_nodes + [_node_lineage(q, node_inputs[q.label], outrights, spot, rub, curve) for q in curve_quotes]
     if points:
         points_source = FX_INPUT_DATASET
     elif used:
@@ -607,7 +717,7 @@ def _implied_from(market: Any, ccy: str, spot: FxSpot, rub: DiscountCurve, bd: d
         points_source = "fx_swaps"
     return request, curve, {
         "status": "ok", "spec_id": fx_implied_spec_id(ccy), "swaps": [q.label for q in quotes + points],
-        "futures": [q.label for q in futures], "dropped": dropped, "last_node": curve.nodes[-1][0].isoformat(),
+        "futures": [q.label for q in futures], "dropped": dropped, "nodes": nodes, "last_node": curve.nodes[-1][0].isoformat(),
         "rub_curve": rates.RUONIA_OIS_CURVE_ID, "points_source": points_source, **({"anchor": anchor} if anchor else {}),
         **({"extrapolation": f"flat-forward beyond {curve.nodes[-1][0].isoformat()} (the forward between the last two "
                              f"nodes holds): futures past the last {FX_INPUT_DATASET} point are not used (TDM#733)"}
@@ -634,9 +744,15 @@ def _xccy(market: Any, static: Any, spot: FxSpot, rub: DiscountCurve, bd: date
     if not quotes:
         raise rates.RatesInputError(f"{bd}: no usable cny_ruonia_xccy quote in set {qs.quote_set_id}: {dropped}")
     spot_date = cal.add_business_days(bd, 1)
+    convention = xcs_cnyrub_convention(cal)
     request = XccyCurveBootstrapRequest(bd, "CNY", spot.rub_per_unit, spot_date, spot.rub_per_unit, tuple(quotes),
-                                        xcs_cnyrub_convention(cal))
+                                        convention)
     curve = bootstrap_xccy_curve(request, rub_discount_curve=rub)
+    rates.set_quote_end_dates(lineage, {
+        q.tenor: resolve_tenor(bd, q.tenor, cal, spot_lag_days=convention.swap.spot_lag_business_days,
+                               business_day_convention=convention.swap.business_day_convention).end_date
+        for q in quotes
+    })
     lineage.update(status="ok", spec_id=XCCY_SPEC, tenors_used=[q.tenor for q in quotes], tenors_dropped=dropped,
                    notional_fx_rate="spot (provisional)", last_node=curve.nodes[-1][0].isoformat(),
                    calendar=cal.version)
@@ -688,7 +804,7 @@ def _rusfar_cny(market: Any, cal: BusinessCalendar, bd: date, front: tuple[date,
     front_rate = front[1] if front else swaps[0][1]
     df_start = 1.0 / (1.0 + front_rate * tau(bd, start)) if start > bd else 1.0
     nodes: list[tuple[date, float]] = [(start, df_start)] if start > bd else []
-    used = []
+    ends = {}
     for td, rate, tenor in swaps:
         end = td.end_date
         if end <= (nodes[-1][0] if nodes else bd):
@@ -723,9 +839,10 @@ def _rusfar_cny(market: Any, cal: BusinessCalendar, bd: date, front: tuple[date,
                 lo, hi = (mid, hi) if gap(mid) < 0.0 else (lo, mid)
             x = (lo + hi) / 2.0
         nodes.append((end, x))
-        used.append(tenor)
+        ends[tenor] = end
     curve = DiscountCurve(bd, tuple(nodes), "ois-logdf-v1", convention=conv)
-    lineage.update(status="ok", spec_id=RUSFAR_CNY_SPEC, tenors_used=used, tenors_dropped=dropped,
+    rates.set_quote_end_dates(lineage, ends)
+    lineage.update(status="ok", spec_id=RUSFAR_CNY_SPEC, tenors_used=list(ends), tenors_dropped=dropped,
                    last_node=nodes[-1][0].isoformat(), calendar=cal.version,
                    front_rate=f"{RUSFAR_CNY_FIXING} {front[0].isoformat()}" if front else "shortest tenor",
                    convention=RUSFAR_CNY_CONVENTION,
@@ -837,13 +954,11 @@ def _tenor(q: dict[str, Any]) -> str | None:
 
 def _proxy(market: Any, dataset: str, spec: str, bd: date
            ) -> tuple[DiscountCurve, ParYieldCurveRequest, dict[str, Any]] | None:
-    from decimal import Decimal
-
     sets = [s for s in market.curve_quote_sets if s.get("dataset") == dataset and s.get("quotes")]
     if not sets:
         return None
     s = max(sets, key=lambda s: (s.get("snapshot_date") or "", s.get("fetched_at") or ""))
-    quotes, dropped = {}, {}
+    quotes, dropped, inputs = {}, {}, {}
     for q in s["quotes"]:
         t, m = _tenor(q), q.get("mid_pct")
         if m is None and q.get("bid_pct") is not None and q.get("ask_pct") is not None:
@@ -852,10 +967,15 @@ def _proxy(market: Any, dataset: str, spec: str, bd: date
             dropped[str(q.get("tenor"))] = "no tenor or mid"
             continue
         quotes[t] = ParYieldQuote(t, float(Decimal(str(m)) / 100))
+        inputs[quotes[t].tenor] = {"tenor": quotes[t].tenor, "mid": float(m),
+                                  "bid": float(q["bid_pct"]) if q.get("bid_pct") is not None else None,
+                                  "ask": float(q["ask_pct"]) if q.get("ask_pct") is not None else None}
     request = ParYieldCurveRequest(spec, bd, tuple(quotes.values()))
     curve = bootstrap_par_yield_curve(request)
     return curve, request, {"status": "ok", "spec_id": spec, "dataset": dataset, "source": s.get("source"),
                    "quote_date": s.get("snapshot_date"), "dated": bd.isoformat(), "tenors_used": list(quotes),
+                   "quote_set_id": s.get("quote_set_id"),
+                   "quotes": [{**inputs[q.tenor], "end_date": end.isoformat()} for end, q in request.nodes()],
                    "tenors_dropped": dropped, "proxy": True,
                    **({"stale": f"quotes of {s.get('snapshot_date')} dated {bd}"}
                       if s.get("snapshot_date") and s["snapshot_date"] != bd.isoformat() else {})}
@@ -906,7 +1026,7 @@ def with_fx(market: Any, static: Any, core: MarketSnapshot, fx_rates: dict[str, 
     rub = next((c.curve for c in core.curves if c.curve_id == rates.RUONIA_OIS_CURVE_ID), None)
     rub_curve = rub if isinstance(rub, DiscountCurve) else None
     curves, calendars, spots, bases = list(core.curves), list(core.calendars), [], []
-    spot_cals: dict[str, BusinessCalendar] = {}
+    spot_cals = out.calendars
     fx = [FxRate(c, r[0]) for c, r in sorted(fx_rates.items()) if r and c != "RUB"]
     for ccy in sorted(c for c, r in fx_rates.items() if r and c != "RUB"):
         rate = _spot_rate(market, ccy, fx_rates, options)
@@ -933,6 +1053,8 @@ def with_fx(market: Any, static: Any, core: MarketSnapshot, fx_rates: dict[str, 
         else:
             try:
                 request, built, info = _implied(market, ccy, spot, cal, rub_curve, bd, options)
+                info["spot"] = {"rate": spot.rub_per_unit, "source": rate[1], "value_date": vd.isoformat(),
+                                "calendar": cal.version, "settle_source": "hub settle_date" if settle else "TOM"}
                 curves.append(CurveEntry(cid, fx_implied_spec_id(ccy), built))
                 out.implied_requests[cid] = CurveEntry(cid, fx_implied_spec_id(ccy), request)
                 out.curves[cid] = ForeignCurve(cid, ccy, "fx_implied", fx_implied_spec_id(ccy),
@@ -941,7 +1063,9 @@ def with_fx(market: Any, static: Any, core: MarketSnapshot, fx_rates: dict[str, 
             except rates.RatesInputError as e:
                 if ccy in MAIN_CCYS:  # the other currencies without quotes are not worth a line
                     grp = e.group if isinstance(e, FxImpliedInputsMissing) else None
-                    lin["curves"][cid] = {"status": "missing", "error": str(e), **({"fx_input_group": grp} if grp else {})}
+                    dropped = e.dropped if isinstance(e, FxImpliedInputsMissing) else {}
+                    lin["curves"][cid] = {"status": "missing", "error": str(e), **({"fx_input_group": grp} if grp else {}),
+                                          **({"dropped": dropped} if dropped else {})}
             except (CoreRejection, ValueError, SnapshotError) as e:
                 grp = e.group if isinstance(e, FxImpliedBuildError) else None
                 lin["curves"][cid] = {"status": "error", "error": str(e), **({"fx_input_group": grp} if grp else {})}

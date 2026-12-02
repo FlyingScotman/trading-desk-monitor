@@ -704,10 +704,12 @@ class FutureTerms:
     lot: float
     contracts: float
     price: float  # RUB per unit of the foreign currency
+    value_date: date | None  # TOM rate referenced by final settlement, when known
 
     def prices_used(self) -> dict[str, Any]:
         return {"contract_id": self.contract_id, "lot": self.lot, "contracts": self.contracts,
-                "futures_price_rub_per_unit": self.price}
+                "futures_price_rub_per_unit": self.price,
+                "value_date": self.value_date.isoformat() if self.value_date is not None else None}
 
 
 def future_expiry(row: dict[str, Any]) -> date | None:
@@ -919,11 +921,15 @@ def _future(ctx: Any, f: FutureTerms, iid: str, curve_of: dict[str, str]) -> FxF
     spot = ctx.fx.spots.get(ccy)
     if spot is None:
         raise NotValued("no_fx_spot", f"no {ccy} spot in the run", ccy=ccy, missing="spot")
-    if f.expiry <= spot.value_date:
-        raise NotValued("future_spot_value_date", f"экспирация {f.expiry:%d.%m.%Y}, расчёт спота {spot.value_date:%d.%m.%Y}")
+    if f.value_date is None:
+        raise NotValued("future_value_date",
+                        f"FORTS {f.contract_id}: дата расчёта TOM по last_trade_date на календаре спота недоступна")
+    if f.value_date <= spot.value_date:
+        raise NotValued("future_spot_value_date",
+                        f"расчёт фьючерса {f.value_date:%d.%m.%Y}, расчёт спота {spot.value_date:%d.%m.%Y}")
     if ccy not in curve_of:
         raise NotValued("no_foreign_curve", f"no {ccy} curve in the run", ccy=ccy, missing="curve")
-    contract = FxFuturesContract(f.contract_id, ccy, f.lot, 1.0, f.expiry)
+    contract = FxFuturesContract(f.contract_id, ccy, f.lot, 1.0, f.value_date)
     return FxFuturesInstrument(iid, contract, RUONIA_OIS_CURVE_ID, curve_of[ccy])
 
 
