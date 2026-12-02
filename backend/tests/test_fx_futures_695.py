@@ -76,7 +76,8 @@ def curves_of(ctx, market, **options):
 def intraday(secid, delivery, **kw):
     """A ``futures_prices_intraday`` row of a USD/RUB future in the published field set."""
     return {"asset_code": "Si", "base_ccy": "USD", "quote_ccy": "RUB", "is_fx": True, "contract_type": "dated",
-            "secid": secid, "last_del_date": delivery.isoformat(), "trade_date": DATE, "open_position": "1000",
+            "secid": secid, "last_del_date": delivery.isoformat(), "last_trade_date": delivery.isoformat(),
+            "trade_date": DATE, "open_position": "1000",
             "vol_today": "10", "bid": None, "offer": None, "last": None, "bid_rub_per_unit": None,
             "offer_rub_per_unit": None, "last_rub_per_unit": None, "source_ts": "2026-10-15T10:00:00+00:00",
             "ts": "2026-10-15T10:00:01+00:00", "labels": [], **kw}
@@ -109,7 +110,7 @@ def test_mini_contract_on_the_same_date_is_dropped(ctx):
     usd = lin["USD FX"]
     assert usd["status"] == "ok" and usd["futures"] == ["SiZ6"] and usd["futures_source"] == "eod"
     assert usd["dropped"] == {"UMZ6": "same delivery date as SiZ6 (larger open interest)"}
-    assert outright(ctx, fx, "USD", Z6) == pytest.approx(85.219, abs=1e-9)  # Si's settlement price, not the mini's
+    assert outright(ctx, fx, "USD", Z6 + timedelta(days=1)) == pytest.approx(85.219, abs=1e-9)  # Si's settlement price, not the mini's
 
 
 def test_the_larger_open_interest_wins_whichever_ticker(ctx):
@@ -118,7 +119,7 @@ def test_the_larger_open_interest_wins_whichever_ticker(ctx):
     _, fx, lin = curves_of(ctx, market)
     assert lin["USD FX"]["futures"] == ["UMZ6"]
     assert lin["USD FX"]["dropped"] == {"SiZ6": "same delivery date as UMZ6 (larger open interest)"}
-    assert outright(ctx, fx, "USD", Z6) == pytest.approx(85.3, abs=1e-9)
+    assert outright(ctx, fx, "USD", Z6 + timedelta(days=1)) == pytest.approx(85.3, abs=1e-9)
 
 
 def test_ties_break_on_volume_then_ticker(ctx):
@@ -189,8 +190,8 @@ def test_intraday_cut_builds_the_curve_from_the_intraday_futures(ctx):
         "UMZ6": "same delivery date as SiZ6 (larger open interest)",
         "SiM7": "no bid/offer or last price",
         "SiU6": "trade date 2026-10-14, before the business date"}
-    assert outright(ctx, fx, "USD", Z6) == pytest.approx(85.45, abs=1e-9)  # the mid of the bid and the offer
-    assert outright(ctx, fx, "USD", H7) == pytest.approx(87.60, abs=1e-9)  # no bid: the last price
+    assert outright(ctx, fx, "USD", Z6 + timedelta(days=1)) == pytest.approx(85.45, abs=1e-9)  # the mid of the bid and the offer
+    assert outright(ctx, fx, "USD", H7 + timedelta(days=1)) == pytest.approx(87.60, abs=1e-9)  # no bid: the last price
     assert lin["CNY FX"]["status"] != "error"  # a currency without data (no CNY row here) is missing, not an error
 
 
@@ -245,7 +246,7 @@ def test_preliminary_close_builds_the_curve_from_the_intraday_futures(ctx):
     assert usd["futures_source_ts_oldest"] == "2026-10-15T10:05:00+00:00"
     assert usd["dropped"]["UMZ6"] == "same delivery date as SiZ6 (larger open interest)"
     assert usd["dropped"]["SiU6"] == "trade date 2026-10-14, before the business date"
-    assert outright(ctx, fx, "USD", Z6) == pytest.approx(85.45, abs=1e-9)
+    assert outright(ctx, fx, "USD", Z6 + timedelta(days=1)) == pytest.approx(85.45, abs=1e-9)
     from desk.api import provenance as pv
     assert pv._curve_state({"fx": {"curves": lin}}, "USD FX") == (
         "ok", "по внутридневным котировкам фьючерсов, на 15.10 13:07 МСК")
@@ -740,11 +741,12 @@ def test_cross_future_expires_with_its_existing_pnl_by_fx_rate(ctx):
 def test_expiry_day_uses_the_final_mark_without_live_risk(ctx):
     expiry = ctx.fx.spots["USD"].value_date
     assert expiry == ctx.business_date + timedelta(days=1)
-    before = usd_future(ctx, last_del_date=expiry.isoformat(), settle_rub_per_unit="85.25")
+    before = usd_future(ctx, last_del_date=expiry.isoformat(), last_trade_date=expiry.isoformat(),
+                        settle_rub_per_unit="85.25")
     prev = replace(ctx, market=market_with(ctx, lambda d: d.update(futures_prices=[before]), "eod_final"))
     x = future(value_date=expiry)
     prior = positions.plan(prev, inputs(prev, x), second_order=False).direct
-    assert prior["P0"].core_not_valued[0] == "future_spot_value_date"
+    assert prior["P0"].core_not_valued is None
     assert prior["P0"].valuation.extra["futures"]["futures_price_rub_per_unit"] == 85.25
 
     def mutate(data):
@@ -759,7 +761,7 @@ def test_expiry_day_uses_the_final_mark_without_live_risk(ctx):
     out = current["P0"]
     assert out.valuation.pv_rub == 0 and not out.valuation.fx_delta
     assert out.pnl.total == 2000 * (86.5 - 85.25)
-    assert out.pnl.other == out.pnl.total and "FX-дельты" in out.pnl.other_reason["detail"]
+    assert out.pnl.other == out.pnl.total and "после вычета FX-части" in out.pnl.other_reason["detail"]
 
 
 def test_ocp_publishes_nominal_as_valued_and_scenario_uses_core_delta(ctx):

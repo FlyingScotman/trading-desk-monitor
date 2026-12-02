@@ -152,7 +152,17 @@ def select_quote_set(market: Snapshot, dataset: str) -> tuple[ar.QuoteSet, dict[
         "dataset": dataset, "quote_set_id": best.quote_set_id, "source": best.source, "quote_basis": best.quote_basis,
         "fetched_at": best.fetched_at.isoformat(), "stale_reasons": list(best.stale_reasons),
         "selection_rule": SELECTION_RULE,
+        "quotes": [{"tenor": q.tenor, "mid": None if q.mid is None else q.mid * 100,
+                    "bid": None if q.bid is None else q.bid * 100, "ask": None if q.ask is None else q.ask * 100,
+                    "end_date": None} for q in best.quotes],
         "alternatives": [{"quote_set_id": s.quote_set_id, "source": s.source} for s in dated if s is not best]}
+
+
+def set_quote_end_dates(lineage: dict[str, Any], ends: dict[str, date]) -> None:
+    """Record the maturities resolved by the bootstrap's own conventions."""
+    for q in lineage["quotes"]:
+        if (end := ends.get(q["tenor"])) is not None:
+            q["end_date"] = end.isoformat()
 
 
 def ois_tail(request: CurveBootstrapRequest, kbd: DiscountCurve | None) -> tuple[CurveBootstrapRequest, str]:
@@ -197,6 +207,7 @@ def ruonia_ois(market: Snapshot, static: Snapshot, curve_id: str = RUONIA_OIS_CU
     request = CurveBootstrapRequest(bd, tuple(quotes), convention)
     full, rule = ois_tail(request, _kbd(market, bd)) if tail else (request, None)
     curve = bootstrap_discount_curve(full)
+    set_quote_end_dates(lineage, {q.tenor: q.maturity for q in quotes})
     lineage.update(spec_id=RUONIA_OIS_SPEC, curve_id=curve_id, curve_date=bd.isoformat(), calendar=cal_info,
                    tenors_used=[q.tenor for q in quotes], tenors_dropped=dropped,
                    last_node=curve.nodes[-1][0].isoformat(),
@@ -240,19 +251,20 @@ def key_rate_projection(market: Snapshot, static: Snapshot, ruonia: RatesCurve,
     if nxt.effective_date <= tom:
         raise RatesInputError(f"{market.business_date}: a key-rate decision effective on {nxt.effective_date} (TOM) "
                               "cannot be expressed by core rebase_key_rate_curve")
-    quotes, dropped = [], {}
+    quotes, dropped, ends = [], {}, {}
     for q in qs.quotes:
         if q.mid is None:
             dropped[q.tenor] = "no mid"
             continue
         try:
-            resolve_tenor(bd, q.tenor, cal)
+            end = resolve_tenor(bd, q.tenor, cal).end_date
         except CalendarRangeError as e:
             dropped[q.tenor] = f"calendar range: {e}"
             continue
         # A mid-only set has no sides: bid = ask = mid (the bid/ask scenarios then equal the mid).
         quotes.append(KeyRateSwapQuote(q.tenor, q.bid if q.bid is not None else q.mid, q.mid,
                                        q.ask if q.ask is not None else q.mid))
+        ends[q.tenor] = end
     if not quotes:
         raise RatesInputError(f"{market.business_date}: no usable key-rate swap quote in set {qs.quote_set_id}: {dropped}")
     build = KeyRateCurveBuildRequest(
@@ -261,6 +273,7 @@ def key_rate_projection(market: Snapshot, static: Snapshot, ruonia: RatesCurve,
     built = build_key_rate_forward_curve(build)
     fwd = rebase_key_rate_curve(built.mid.curve, bd, rate_in_force=current)
     curve = key_rate_projection_curve(fwd, cal, rate_day_count=rate_day_count, observation_days=observation_days)
+    set_quote_end_dates(lineage, ends)
     lineage.update(
         spec_id=KEY_RATE_SWAP_SPEC, curve_id=curve_id, curve_date=bd.isoformat(), calendar=cal_info,
         ruonia_curve_id=request.ruonia_curve_id, risk_unit=KEY_RATE_QUOTE_UNIT,

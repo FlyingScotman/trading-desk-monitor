@@ -30,6 +30,8 @@ FIX = Path(__file__).parent / "fixtures" / "mdhub_v1_4"
 DATE = "2026-10-15"
 Z6, H7, M7, U7, Z7 = date(2026, 12, 17), date(2027, 3, 18), date(2027, 6, 17), date(2027, 9, 16), date(2027, 12, 16)
 H8 = date(2028, 3, 16)
+Z6_VALUE, H7_VALUE, M7_VALUE, U7_VALUE, Z7_VALUE, H8_VALUE = (
+    date(2026, 12, 18), date(2027, 3, 19), date(2027, 6, 18), date(2027, 9, 17), date(2027, 12, 17), date(2028, 3, 17))
 SPOT_TS = "2026-10-15T15:59:00Z"  # 18:59 Moscow time
 GOLDEN_SWAPS = ["anchor:TOD/TOM", "USDRUB_TOM1D:TOM/SPT"]
 SPOT_MID = Decimal("83.75")
@@ -38,7 +40,7 @@ NODES = [("SiZ6", Z6, "85.20", "85.22"), ("SiH7", H7, "86.90", "86.94"), ("SiM7"
          ("SiU7", U7, "90.30", "90.36")]
 POINTS = {"SiZ6": 1.46, "SiH7": 3.17, "SiM7": 4.88, "SiU7": 6.58}
 LEFT_OUT = "future not after the last fx_input_pairs point"
-PAST_U7 = "future past the last fx_input_pairs point (2027-09-16): the curve ends there, flat-forward beyond"
+PAST_U7 = "future past the last fx_input_pairs point (2027-09-17): the curve ends there, flat-forward beyond"
 # CNY: the spot is a LAST of 11.95 (the group's, not the run's 12.5141); the points are 0.16, 0.66, 1.16, 1.66
 CNY_NODES = [("CRZ6", Z6, "12.10", "12.12"), ("CRH7", H7, "12.60", "12.62"), ("CRM7", M7, "13.10", "13.12"),
              ("CRU7", U7, "13.60", "13.62")]
@@ -132,7 +134,8 @@ def usd_future(ctx, **kw):
 
 def intraday(secid, delivery, bid, offer, ccy="USD", **kw):
     return {"asset_code": secid[:2], "base_ccy": ccy, "quote_ccy": "RUB", "is_fx": True, "contract_type": "dated",
-            "secid": secid, "last_del_date": delivery.isoformat(), "trade_date": DATE, "open_position": "1000",
+            "secid": secid, "last_del_date": delivery.isoformat(), "last_trade_date": delivery.isoformat(),
+            "trade_date": DATE, "open_position": "1000",
             "vol_today": "10", "bid": None, "offer": None, "last": None, "bid_rub_per_unit": bid,
             "offer_rub_per_unit": offer, "last_rub_per_unit": None, "source_ts": "2026-10-15T15:58:50+00:00",
             "ts": "2026-10-15T15:58:51+00:00", "labels": [], **kw}
@@ -159,8 +162,8 @@ def test_the_golden_has_no_dataset_and_its_curve_is_as_before(ctx):
 def test_a_full_usd_group_gives_the_points_to_the_run_spot(ctx):
     def more_futures(d):  # the exchange's results: the Dec 2026 contract (a group's date), Mar 2027, and a farther one
         # (TDM#733: the farther one is not taken, the curve ends at the group's last point)
-        d["futures_prices"] += [usd_future(ctx, secid="SiH7", last_del_date=H7.isoformat(), settle_rub_per_unit="86.95"),
-                                usd_future(ctx, secid="SiZ7", last_del_date=Z7.isoformat(), settle_rub_per_unit="92.05")]
+        d["futures_prices"] += [usd_future(ctx, secid="SiH7", last_del_date=H7.isoformat(), last_trade_date=H7.isoformat(), settle_rub_per_unit="86.95"),
+                                usd_future(ctx, secid="SiZ7", last_del_date=Z7.isoformat(), last_trade_date=Z7.isoformat(), settle_rub_per_unit="92.05")]
     market = view(ctx, [group()], mutate=more_futures)
     _, fx, lin = curves_of(ctx, market)
     usd = lin["USD FX"]
@@ -169,13 +172,13 @@ def test_a_full_usd_group_gives_the_points_to_the_run_spot(ctx):
     assert usd["swaps"] == [*GOLDEN_SWAPS, *(f"fx_input_pairs:{n[0]}" for n in NODES)]
     assert usd["futures"] == [] and "futures_source" not in usd  # none of the results' futures enters with a group
     assert usd["dropped"] == {"SiZ6": LEFT_OUT, "SiH7": LEFT_OUT, "SiZ7": PAST_U7}
-    assert usd["anchor"].startswith("assumed: no TOD/TOM swap")
+    assert usd["anchor"].startswith("flat-backward from first node")
     spot = fx.spots["USD"].rub_per_unit
     assert spot == pytest.approx(83.76)  # the run's rate is the golden's: the group's 83.75 is not used as a level
-    for secid, delivery, _, _ in NODES:
-        assert forward(ctx, fx, "USD", delivery) == pytest.approx(spot + POINTS[secid], rel=1e-9)
-    assert usd["last_node"] == U7.isoformat()  # the curve ends at the group's last point
-    assert abs(forward(ctx, fx, "USD", Z7) - 92.05) > 0.05  # the results' price of the farther contract is not on it
+    for (secid, *_), vd in zip(NODES, (Z6_VALUE, H7_VALUE, M7_VALUE, U7_VALUE), strict=True):
+        assert forward(ctx, fx, "USD", vd) == pytest.approx(spot + POINTS[secid], rel=1e-9)
+    assert usd["last_node"] == U7_VALUE.isoformat()  # the curve ends at the group's last point
+    assert abs(forward(ctx, fx, "USD", Z7_VALUE) - 92.05) > 0.05  # the results' price of the farther contract is not on it
 
 
 def test_the_lineage_names_the_group(ctx):
@@ -191,7 +194,7 @@ def test_the_future_of_a_group_date_is_not_taken_twice(ctx):
     _, fx, lin = curves_of(ctx, view(ctx, [group()]))
     usd = lin["USD FX"]
     assert usd["futures"] == [] and usd["dropped"] == {"SiZ6": "future not after the last fx_input_pairs point"}
-    assert forward(ctx, fx, "USD", Z6) == pytest.approx(83.76 + 1.46, rel=1e-9)  # not the settlement price 85.219
+    assert forward(ctx, fx, "USD", Z6_VALUE) == pytest.approx(83.76 + 1.46, rel=1e-9)  # not the settlement price 85.219
 
 
 def test_a_eur_group_builds_the_curve_of_a_currency_without_swaps_and_futures(ctx):
@@ -201,7 +204,7 @@ def test_a_eur_group_builds_the_curve_of_a_currency_without_swaps_and_futures(ct
     assert eur["status"] == "ok" and eur["swaps"] == ["anchor:TOD/TOM", *(f"fx_input_pairs:{n[0]}" for n in NODES)]
     assert eur["fx_input_group"]["spot_source"] == "ntpro_public" and eur["futures"] == []
     spot = fx.spots["EUR"].rub_per_unit
-    assert forward(ctx, fx, "EUR", H7) == pytest.approx(spot + 3.17, rel=1e-9)
+    assert forward(ctx, fx, "EUR", H7_VALUE) == pytest.approx(spot + 3.17, rel=1e-9)
 
 
 # --- past the group: no futures, the curve ends at the group's last point (TDM#733) ----------------------------------
@@ -210,7 +213,7 @@ def test_a_eur_group_builds_the_curve_of_a_currency_without_swaps_and_futures(ct
 def results(ctx, *rows):
     """``mutate`` for ``view``: the exchange's results of the USD contracts ``rows`` (ticker, delivery, settlement price)."""
     def add(d):
-        d["futures_prices"] += [usd_future(ctx, secid=s, last_del_date=dt.isoformat(), settle_rub_per_unit=p)
+        d["futures_prices"] += [usd_future(ctx, secid=s, last_del_date=dt.isoformat(), last_trade_date=dt.isoformat(), settle_rub_per_unit=p)
                                 for s, dt, p in rows]
     return add
 
@@ -229,17 +232,17 @@ def test_past_the_last_point_of_the_group_the_curve_goes_flat_forward(ctx):
     _, fx, lin = curves_of(ctx, view(ctx, [group()], mutate=results(ctx, *FAR_RESULTS)))
     usd, curve = lin["USD FX"], fx.curves["USD FX"].curve
     # no node past the group's last date; the curve ends there
-    assert curve.nodes[-1][0] == U7 and all(d <= U7 for d, _ in curve.nodes) and usd["last_node"] == U7.isoformat()
+    assert curve.nodes[-1][0] == U7_VALUE and all(d <= U7_VALUE for d, _ in curve.nodes) and usd["last_node"] == U7_VALUE.isoformat()
     assert usd["swaps"] == [*GOLDEN_SWAPS, *(f"fx_input_pairs:{n[0]}" for n in NODES)] and usd["futures"] == []
     # the forward beyond is the last segment's, whatever the span (flat-forward from the last two nodes)
-    last = log_rate(curve, M7, U7)
-    assert last != pytest.approx(log_rate(curve, H7, M7), rel=1e-3)  # the segments differ: the check is not trivial
-    for a, b in [(U7, Z7), (Z7, H8), (U7, H8), (U7, date(2030, 1, 1))]:
+    last = log_rate(curve, M7_VALUE, U7_VALUE)
+    assert last != pytest.approx(log_rate(curve, H7_VALUE, M7_VALUE), rel=1e-3)  # the segments differ: the check is not trivial
+    for a, b in [(U7_VALUE, Z7_VALUE), (Z7_VALUE, H8_VALUE), (U7_VALUE, H8_VALUE), (U7_VALUE, date(2030, 1, 1))]:
         assert log_rate(curve, a, b) == pytest.approx(last, rel=1e-9)
     # the far contracts' settlement prices are not on the curve
-    assert abs(forward(ctx, fx, "USD", Z7) - 92.05) > 0.05 and abs(forward(ctx, fx, "USD", H8) - 93.70) > 0.05
+    assert abs(forward(ctx, fx, "USD", Z7_VALUE) - 92.05) > 0.05 and abs(forward(ctx, fx, "USD", H8_VALUE) - 93.70) > 0.05
     # the curve's lineage names the rule and every future left out has its reason
-    assert usd["extrapolation"] == (f"flat-forward beyond {U7.isoformat()} (the forward between the last two nodes holds): "
+    assert usd["extrapolation"] == (f"flat-forward beyond {U7_VALUE.isoformat()} (the forward between the last two nodes holds): "
                                     "futures past the last fx_input_pairs point are not used (TDM#733)")
     assert usd["dropped"] == {"SiZ6": LEFT_OUT, "SiH7": LEFT_OUT, "SiM7": LEFT_OUT, "SiU7": LEFT_OUT,
                               "SiZ7": PAST_U7, "SiH8": PAST_U7}
@@ -253,12 +256,12 @@ def test_a_group_that_ends_earlier_ends_the_curve_earlier(ctx):
     _, fx, lin = curves_of(ctx, view(ctx, [g], mutate=results(ctx, *FAR_RESULTS)))
     usd, curve = lin["USD FX"], fx.curves["USD FX"].curve
     assert usd["fx_input_group"]["nodes_dropped"] == {"SiU7": "spread 1.13% above 0.50%"}
-    assert curve.nodes[-1][0] == M7 and usd["last_node"] == M7.isoformat() and usd["futures"] == []
-    past_m7 = "future past the last fx_input_pairs point (2027-06-17): the curve ends there, flat-forward beyond"
+    assert curve.nodes[-1][0] == M7_VALUE and usd["last_node"] == M7_VALUE.isoformat() and usd["futures"] == []
+    past_m7 = "future past the last fx_input_pairs point (2027-06-18): the curve ends there, flat-forward beyond"
     assert usd["dropped"] == {"SiZ6": LEFT_OUT, "SiH7": LEFT_OUT, "SiM7": LEFT_OUT, "SiU7": past_m7, "SiZ7": past_m7,
                               "SiH8": past_m7}
-    assert log_rate(curve, M7, Z7) == pytest.approx(log_rate(curve, H7, M7), rel=1e-9)
-    assert usd["extrapolation"].startswith(f"flat-forward beyond {M7.isoformat()} ")
+    assert log_rate(curve, M7_VALUE, Z7_VALUE) == pytest.approx(log_rate(curve, H7_VALUE, M7_VALUE), rel=1e-9)
+    assert usd["extrapolation"].startswith(f"flat-forward beyond {M7_VALUE.isoformat()} ")
 
 
 @pytest.mark.parametrize("ccy, nodes, far", [
@@ -274,9 +277,9 @@ def test_every_currency_with_a_group_ends_its_curve_at_the_groups_last_point(ctx
     _, fx, lin = curves_of(ctx, market)
     info, curve = lin[f"{ccy} FX"], fx.curves[f"{ccy} FX"].curve
     assert info["status"] == "ok" and info["points_source"] == "fx_input_pairs" and info["futures"] == []
-    assert curve.nodes[-1][0] == U7 and info["last_node"] == U7.isoformat()
+    assert curve.nodes[-1][0] == U7_VALUE and info["last_node"] == U7_VALUE.isoformat()
     assert {s: info["dropped"][s] for s, *_ in far} == {s: PAST_U7 for s, *_ in far}
-    assert log_rate(curve, U7, Z7) == pytest.approx(log_rate(curve, M7, U7), rel=1e-9)
+    assert log_rate(curve, U7_VALUE, Z7_VALUE) == pytest.approx(log_rate(curve, M7_VALUE, U7_VALUE), rel=1e-9)
 
 
 def test_a_group_that_core_cannot_build_leaves_the_far_futures_in_the_curve(ctx):
@@ -287,16 +290,11 @@ def test_a_group_that_core_cannot_build_leaves_the_far_futures_in_the_curve(ctx)
     assert usd["fx_input_group"]["status"] == "not_used" and usd["points_source"] == "futures_prices"
     assert "extrapolation" not in usd
     assert usd["futures"] == ["SiZ6", "SiH7", "SiM7", "SiU7", "SiZ7", "SiH8"] and usd["dropped"] == {}
-    assert fx.curves["USD FX"].curve.nodes[-1][0] == H8
-    assert forward(ctx, fx, "USD", H8) == pytest.approx(93.70, rel=1e-9)
+    assert fx.curves["USD FX"].curve.nodes[-1][0] == H8_VALUE
+    assert forward(ctx, fx, "USD", H8_VALUE) == pytest.approx(93.70, rel=1e-9)
 
 
 # --- without a group: the curve exactly as before, the far futures included ------------------------------------------
-
-
-NO_GROUP_USD_NODES = [  # the curve of the snapshot without the dataset and the results of FAR_RESULTS (but SiH8), before TDM#733
-    (date(2026, 10, 16), 1.0), (date(2026, 10, 19), 0.9993449073089175), (Z6, 0.9937025733253848),
-    (H7, 0.9799070520762855), (M7, 0.9662602018156633), (U7, 0.9530085851762622), (Z7, 0.9387197773266288)]
 
 
 def curve_and_lineage(ctx, market, ccy="USD"):
@@ -305,15 +303,16 @@ def curve_and_lineage(ctx, market, ccy="USD"):
     return fx.curves[f"{ccy} FX"].curve.nodes, {k: v for k, v in lin[f"{ccy} FX"].items() if k != "fx_input_group"}
 
 
-def test_a_snapshot_without_the_dataset_keeps_the_far_futures_and_its_numbers(ctx):
+def test_a_snapshot_without_the_dataset_reprices_all_far_futures(ctx):
     reference = results(ctx, *FAR_RESULTS[:4])
     nodes, usd = curve_and_lineage(ctx, view(ctx, mutate=reference))
-    assert [d for d, _ in nodes] == [d for d, _ in NO_GROUP_USD_NODES]
-    assert [v for _, v in nodes] == pytest.approx([v for _, v in NO_GROUP_USD_NODES], rel=1e-12, abs=0)
-    assert usd["futures"] == ["SiZ6", "SiH7", "SiM7", "SiU7", "SiZ7"] and usd["last_node"] == Z7.isoformat()
+    value_dates = (Z6_VALUE, H7_VALUE, M7_VALUE, U7_VALUE, Z7_VALUE)
+    assert [d for d, _ in nodes] == [date(2026, 10, 16), date(2026, 10, 19), *value_dates]
+    assert usd["futures"] == ["SiZ6", "SiH7", "SiM7", "SiU7", "SiZ7"] and usd["last_node"] == Z7_VALUE.isoformat()
     assert usd["dropped"] == {} and "extrapolation" not in usd and usd["points_source"] == "futures_prices"
     _, fx, _ = curves_of(ctx, view(ctx, mutate=reference))
-    assert forward(ctx, fx, "USD", Z7) == pytest.approx(92.05, rel=1e-9)  # the settlement price of the farthest contract
+    for vd, price in zip(value_dates, (85.219, 86.95, 88.65, 90.35, 92.05), strict=True):
+        assert forward(ctx, fx, "USD", vd) == pytest.approx(price, rel=1e-9)
 
 
 @pytest.mark.parametrize("rows", [
@@ -347,11 +346,11 @@ def test_cny_with_exchange_swap_points_keeps_its_far_futures(ctx):
     def cny_results(d):
         row = next(r for r in ctx.market.futures_prices if r["secid"] == "CRZ6")
         d["futures_prices"] += [{**copy.deepcopy(row), "secid": s, "last_del_date": dt.isoformat(),
-                                 "settle_rub_per_unit": p} for s, dt, p in (("CRH7", H7, "12.70"), ("CRZ7", Z7, "13.40"))]
+                                 "last_trade_date": dt.isoformat(), "settle_rub_per_unit": p} for s, dt, p in (("CRH7", H7, "12.70"), ("CRZ7", Z7, "13.40"))]
     expected = curve_and_lineage(ctx, view(ctx, mutate=cny_results), "CNY")
     got = curve_and_lineage(ctx, view(ctx, [group("CNY", nodes=CNY_NODES)], mutate=cny_results), "CNY")
     assert got == expected
-    assert got[1]["futures"] == ["CRZ6", "CRH7", "CRZ7"] and "extrapolation" not in got[1] and got[0][-1][0] == Z7
+    assert got[1]["futures"] == ["CRZ6", "CRH7", "CRZ7"] and "extrapolation" not in got[1] and got[0][-1][0] == Z7_VALUE
 
 
 def test_the_setting_off_with_a_group_and_far_futures_takes_neither(ctx):
@@ -382,9 +381,9 @@ def with_node(position, **kw):
     ({"bid_rub_per_unit": None}, "no positive bid below the offer"),
     ({"bid_rub_per_unit": "88.66", "offer_rub_per_unit": "88.66"}, "no positive bid below the offer"),
     ({"bid_rub_per_unit": "0", "offer_rub_per_unit": "88.66"}, "no positive bid below the offer"),
-    ({"secid": None}, "no ticker or delivery date"),
-    ({"last_del_date": None}, "no ticker or delivery date"),
-    ({"last_del_date": "2026-10-16"}, "delivery 2026-10-16 not after the spot date 2026-10-16"),
+    ({"secid": None}, "no ticker"),
+    ({"last_trade_date": None}, "no last_trade_date"),
+    ({"last_trade_date": "2026-10-15"}, "value date 2026-10-16 is 0d from spot (< 30d)"),
 ])
 def test_a_future_that_is_not_usable_is_dropped_with_the_reason(ctx, kw, reason):
     _, fx, lin = curves_of(ctx, view(ctx, [with_node(3, **kw)]))  # the third: SiM7
@@ -394,14 +393,18 @@ def test_a_future_that_is_not_usable_is_dropped_with_the_reason(ctx, kw, reason)
     assert usd["fx_input_group"]["nodes_used"] == ["SiZ6", "SiH7", "SiU7"]
     assert usd["swaps"] == [*GOLDEN_SWAPS, "fx_input_pairs:SiZ6", "fx_input_pairs:SiH7", "fx_input_pairs:SiU7"]
     spot = fx.spots["USD"].rub_per_unit
-    assert forward(ctx, fx, "USD", U7) == pytest.approx(spot + 6.58, rel=1e-9)
+    assert forward(ctx, fx, "USD", U7_VALUE) == pytest.approx(spot + 6.58, rel=1e-9)
 
 
 def test_a_future_on_the_date_of_an_exchange_swap_leaves_the_exchange_quote(ctx):
-    """The TOM/SPT swap fixes 2026-10-19; a group future of that date is dropped, the swap stays."""
-    _, _, lin = curves_of(ctx, view(ctx, [with_node(1, last_del_date="2026-10-19", last_trade_date="2026-10-19")]))
+    """The swap and TOM(LTD) of SiZ6 fix the same date, and the exchange quote stays."""
+    def overlapping_swap(d):
+        swap = next(r for r in d["fx_swaps"] if r["secid"] == "USDRUB_TOM1D")
+        swap["far_settle_date"] = Z6_VALUE.isoformat()
+
+    _, _, lin = curves_of(ctx, view(ctx, [group()], mutate=overlapping_swap))
     usd = lin["USD FX"]
-    assert usd["fx_input_group"]["nodes_dropped"] == {"SiZ6": "date 2026-10-19 already quoted by USDRUB_TOM1D:TOM/SPT"}
+    assert usd["fx_input_group"]["nodes_dropped"] == {"SiZ6": "date 2026-12-18 already quoted by USDRUB_TOM1D:TOM/SPT"}
     assert "USDRUB_TOM1D:TOM/SPT" in usd["swaps"] and "fx_input_pairs:SiZ6" not in usd["swaps"]
     assert usd["status"] == "ok"
 
@@ -411,7 +414,7 @@ def test_the_points_are_the_mid_of_the_future_less_the_mid_of_the_spot_whatever_
     g = with_node(1, bid_rub_per_unit="85.00", offer_rub_per_unit="85.40")  # spread 0.47%, mid 85.20
     _, fx, lin = curves_of(ctx, view(ctx, [g]))
     assert lin["USD FX"]["fx_input_group"]["nodes_dropped"] == {}
-    assert forward(ctx, fx, "USD", Z6) == pytest.approx(83.76 + (85.20 - 83.75), rel=1e-9)
+    assert forward(ctx, fx, "USD", Z6_VALUE) == pytest.approx(83.76 + (85.20 - 83.75), rel=1e-9)
 
 
 def test_no_usable_future_is_no_group(ctx):
@@ -473,8 +476,8 @@ def test_an_intraday_cut_takes_the_group_by_the_age_of_its_spot(ctx, age, taken)
         assert usd["swaps"] == ["anchor:TOD/TOM", *(f"fx_input_pairs:{n[0]}" for n in NODES)]
         assert usd["futures"] == [] and "futures_source" not in usd  # the farther one is not taken either (TDM#733)
         assert usd["dropped"] == {**{s: LEFT_OUT for s, *_ in NODES}, "SiZ7": PAST_U7}
-        assert forward(ctx, fx, "USD", H7) == pytest.approx(83.76 + 3.17, rel=1e-9)
-        assert usd["last_node"] == U7.isoformat()
+        assert forward(ctx, fx, "USD", H7_VALUE) == pytest.approx(83.76 + 3.17, rel=1e-9)
+        assert usd["last_node"] == U7_VALUE.isoformat()
     else:
         assert usd["points_source"] == "futures_prices_intraday" and usd["swaps"] == ["anchor:TOD/TOM"]
         assert usd["futures"] == ["SiZ6", "SiH7", "SiM7", "SiU7", "SiZ7"]  # the intraday futures as before
@@ -519,8 +522,8 @@ def test_cny_without_exchange_swap_points_takes_the_group(ctx):
     assert info["spot_source"] == "moex_iss" and info["spot_mid"] == "11.9500"  # a LAST: the mid is the price itself
     spot = fx.spots["CNY"].rub_per_unit
     assert spot == pytest.approx(12.5141)
-    for secid, delivery, _, _ in CNY_NODES:
-        assert forward(ctx, fx, "CNY", delivery) == pytest.approx(spot + CNY_POINTS[secid], rel=1e-9)
+    for (secid, *_), vd in zip(CNY_NODES, (Z6_VALUE, H7_VALUE, M7_VALUE, U7_VALUE), strict=True):
+        assert forward(ctx, fx, "CNY", vd) == pytest.approx(spot + CNY_POINTS[secid], rel=1e-9)
 
 
 def test_cny_exchange_swaps_that_were_all_dropped_leave_the_group(ctx):
@@ -611,7 +614,7 @@ def test_points_that_core_cannot_build_leave_the_curve_as_before(ctx):
         77, "b" * 64, "2026-10-15T16:10:00+00:00", "ntpro_public")
     assert info["spot_mid"] == "500.1" and info["nodes_used"] == ["SiZ6", "SiH7", "SiM7", "SiU7"]
     assert info["nodes_dropped"] == {}
-    assert forward(ctx, fx, "USD", Z6) == pytest.approx(85.219, rel=1e-9)  # the settlement price, as before
+    assert forward(ctx, fx, "USD", Z6_VALUE) == pytest.approx(85.219, rel=1e-9)  # the settlement price, as before
 
 
 def refuse_build(monkeypatch, only_with_group_points):

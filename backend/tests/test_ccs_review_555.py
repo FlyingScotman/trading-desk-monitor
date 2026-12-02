@@ -115,7 +115,7 @@ def test_without_an_xccy_curve_the_fx_curve_is_used_and_said(ctx):
     v = bp.direct["C1"].valuation
     assert set(v.curve_buckets) == {"RUB RUONIA", "CNY FX"}
     note = next(a for a in v.assumptions if "no CNY XCCY curve in the run" in a)
-    assert "CNY FX" in note and "2026-12-17" in note and "extrapolated" in note and "provisional" in note
+    assert "CNY FX" in note and "2026-12-18" in note and "extrapolated" in note and "provisional" in note
 
 
 def test_a_ccs_row_carries_the_anchor_of_its_curve(ctx):

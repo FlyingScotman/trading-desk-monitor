@@ -55,7 +55,7 @@ def _market(*, fx_implied=True, rusfar=True, negative_rusfar=False):
     ]
     data["futures_prices"] = [
         {"secid": f"TEST-{ccy}-{i}", "is_fx": True, "base_ccy": ccy, "quote_ccy": "RUB", "trade_date": DATE,
-         "last_del_date": delivery, "settle_rub_per_unit": price}
+         "last_del_date": delivery, "last_trade_date": delivery, "settle_rub_per_unit": price}
         for ccy, prices in (("USD", ("86", "90")), ("EUR", ("98", "101")))
         for i, (delivery, price) in enumerate(zip(("2026-12-17", "2027-03-18"), prices, strict=True))
         if fx_implied
@@ -129,8 +129,7 @@ def test_built_fx_curves_match_the_derivative_requests_and_keep_the_job_id(days,
         assert isinstance(built, DiscountCurve) and isinstance(request, FxImpliedCurveRequest)
         spot = ctx.fx.spots[ccy]
         rebuilt = request.build(rub, spot.rub_per_unit, spot.value_date)
-        assert [d for d, _ in built.nodes] == [d for d, _ in rebuilt.nodes]
-        assert [df for _, df in built.nodes] == pytest.approx([df for _, df in rebuilt.nodes], abs=1e-12, rel=0)
+        assert rebuilt.nodes == built.nodes
 
     legacy = replace(ctx, fx=replace(ctx.fx, implied_requests={}), core_market=replace(
         ctx.core_market, curves=tuple(ctx.fx.implied_requests.get(e.curve_id, e) for e in ctx.core_market.curves)))
