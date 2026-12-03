@@ -82,14 +82,13 @@
   const nfm = id => v => v == null || !isFinite(v) ? '<span class="mut3">—</span>' : K.nfNum(id, v);
   const bp = nfm('carryDv');
   const KIND = k => k === 'CASH' ? 'остатки ДС' : (window.INSTR && INSTR.SHORT[k]) || k || '—';
-  // бумага без своей цены сегодня (#383) и модельная цена (#441): керри ядра по прошлой, рыночной или модельной цене
-  const PRICED = { stale_price: 'по прошлой цене', market_value: 'по рыночной цене', model_price: 'по модельной цене' };
-  const QUAL = r => r.isCash ? 'остатки ДС' : r.covered ? (r.carryMethod === 'redeemed' ? 'погашается до горизонта' : PRICED[r.quality] || (r.quality === 'assumed' ? 'с допущениями' : 'точная')) : r.reason;
+  const QUAL = C.qualText;
+  const received = r => f.n(r.received, 2) + ' ₽';
   const entName = e => ((M.entities || []).find(x => x.id === e) || {}).name || e;
   const TIP = {
-    carry: 'Кэрри до горизонта: полное изменение стоимости позиции, если кривые перенести на дату горизонта, — полученные купоны и изменение грязной цены ' +
-      '(купон, приближение к номиналу, roll-down по кривой). В режиме «roll по спреду» в него входит и сдвиг спреда по кривой бумаг того же рейтинга. ' +
-      'Фондирование в кэрри не входит — это отдельная колонка (#168). Считает ядро (horizon_portfolio) на рынке прогона.',
+    carry: 'У бумаг кэрри — полученные купоны и изменение грязной цены к горизонту. В режиме «roll по спреду» учтён сдвиг спреда по кривой бумаг того же рейтинга. ' +
+      'У сделок кэрри — изменение стоимости по форвардам ядра плюс roll-down при курсе прогона. Выплаты до горизонта учитываются без реинвестирования. ' +
+      'Купон и pull выделяются только у бумаг. Фондирование показано в отдельной колонке.',
     funding: K.tips.funding + '\nЗа период (дата прогона, горизонт]: позиции и остатки держатся, ставки — по пути КС. ' +
       'Итог включает посчитанное фондирование позиций и остатков ДС. Если в группе оно неизвестно у всех позиций и строк остатков ДС нет, итог пуст. ' +
       '«Не настроено» означает, что для прогона нет правил фондирования.',
@@ -100,7 +99,7 @@
       'У флоатеров знаменатель — CS01 (метка «CS»): их основной риск спредовый, ставочный DV01 мал. CS01 = 0 или нет — «—». ' +
       'Итог портфеля — по фиксам (сумма кэрри / |сумма DV01|, без флоатеров), флоатеры — отдельно: кэрри / |сумма CS01|; позиции без знаменателя (0 или нет) не входят ни в числитель, ни в знаменатель. ' +
       'Сумма DV01 (CS01) — со взаимозачётом: длинные и короткие позиции и хеджи гасят друг друга, поэтому у почти закрытого риска отношение может быть огромным.',
-    rest: 'Фондирование позиций без прогноза кэрри (деривативы, валютные бумаги, оценки ниже точной) и строк без позиции (остатки ДС книг и юрлиц). ' +
+    rest: 'Фондирование позиций без прогноза кэрри (валютные бумаги, оценки ниже точной, сделки без горизонта ядра) и строк без позиции (остатки ДС книг и юрлиц). ' +
       'Оно входит в нетто группы, а в колонку кэрри — нет.',
     roll: 'Roll по спреду: бумага сдвигается по кривой G-спредов бумаг того же рейтинга (как C09) к своему сроку на горизонте; CS01 × сдвиг. Уже входит в кэрри. ' +
       'ОФЗ и флоатеры держат спред.',
@@ -319,7 +318,8 @@
             fmt: (v, r) => bp(v) + (r.floater && r.covered ? ' <span class="k-tag" title="флоатер: кэрри / |CS01|">CS</span>' : ''), cls: v => v == null ? '' : f.cls(v), unit: 'б.п.', title: TIP.dv01, tip: true },
           { key: 'den', label: 'Знаменатель', val: r => r.covered ? r.denom : null, filter: true, fmt: v => v ? '<span class="mut">' + v + '</span>' : '<span class="mut3">—</span>', title: 'Знаменатель «Кэрри/DV01»: DV01 ставок, у флоатеров — CS01' },
           { key: 'why', label: 'Оценка', val: QUAL, filter: true,
-            cls: 'c17-why', fmt: (v, r) => '<span title="' + esc([r.detail, r.spreadCurve ? 'спред: ' + C.spreadText(r.spreadCurve) + (r.spreadRollBp != null ? ' (' + f.s(r.spreadRollBp, 1) + ' б.п.)' : '') : ''].filter(Boolean).join('\n')) + '"' + (r.covered ? ' class="mut"' : '') + '>' + esc(v) + '</span>' +
+            cls: 'c17-why', fmt: (v, r) => '<span title="' + esc([r.detail, r.received != null ? 'Выплаты до горизонта: ' + received(r) : '',
+              r.spreadCurve ? 'спред: ' + C.spreadText(r.spreadCurve) + (r.spreadRollBp != null ? ' (' + f.s(r.spreadRollBp, 1) + ' б.п.)' : '') : ''].filter(Boolean).join('\n')) + '"' + (r.covered ? ' class="mut"' : '') + '>' + esc(v) + '</span>' +
               (r.spreadRoll != null ? ' <span class="mut3" title="roll по спреду, входит в кэрри">roll ' + K.nfNum('fwdCarry', r.spreadRoll) + '</span>' : '') },
         ],
       });
@@ -362,7 +362,9 @@
       ['Фондирование', r.funding != null ? mn(r.funding) + ' <small>mm ₽ · ' + esc([r.fundingRate, C.FUNDING_SOURCE[r.fundingSource]].filter(Boolean).join(' · ')) + '</small>' : '<span class="mut3">' + esc(C.FUNDING_STATE[r.fundingState] || '—') + '</span> <small>' + esc(r.fundingNote || '') + '</small>', false, TIP.funding],
       ['Нетто', mn(r.net) + ' <small>mm ₽</small>', false, TIP.net],
       [r.floater ? 'Кэрри / CS01' : 'Кэрри / DV01', bp(r.carryDv01) + ' <small>б.п.' + (r.floater ? ' · флоатер: знаменатель CS01' : '') + '</small>', false, TIP.dv01],
-      ['Roll по спреду', r.spreadRoll != null ? mn(r.spreadRoll) + ' <small>mm ₽ · ' + f.s(r.spreadRollBp, 1) + ' б.п. по кривой ' + esc(r.spreadCurve || '') + '</small>' : '<span class="mut3">' + esc(resp.spread === 'curve' ? C.spreadText(r.spreadCurve) || '—' : 'спред держится') + '</span>', false, TIP.roll],
+      ...(r.carryMethod === 'derivative'
+        ? [['Выплаты до горизонта', r.received == null ? '—' : esc(received(r)), false, 'Сумма выплат по курсу прогона без реинвестирования.']]
+        : [['Roll по спреду', r.spreadRoll != null ? mn(r.spreadRoll) + ' <small>mm ₽ · ' + f.s(r.spreadRollBp, 1) + ' б.п. по кривой ' + esc(r.spreadCurve || '') + '</small>' : '<span class="mut3">' + esc(resp.spread === 'curve' ? C.spreadText(r.spreadCurve) || '—' : 'спред держится') + '</span>', false, TIP.roll]]),
       ['Оценка', esc(QUAL(r))],
     ].concat(r.inCcy && r.ccy !== 'RUB' ? [['В валюте позиции', ['кэрри ' + f.mn(r.inCcy.carry, DIG), 'фондирование ' + f.mn(r.inCcy.funding, DIG), 'нетто ' + f.mn(r.inCcy.net, DIG)].join(' · ') +
       ' <small>mm ' + esc(r.ccy) + ' · курс прогона ' + f.n(r.fxRate, 4) + '</small>', true, 'Суммы сервера в валюте позиции (inCcy): рубли по курсу прогона, фондирование — проценты строк в их валюте.']] : []));

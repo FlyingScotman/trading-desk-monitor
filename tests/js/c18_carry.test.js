@@ -40,10 +40,11 @@ test('scales daily amounts by calendar days and preserves missing amounts', () =
 
 test('FX deals use absolute notional and net excludes missing carry with zero funding', () => {
   const deal = position({ group: 'DER', mv: 5, notionalRub: -200000, fundingDay: 0, cpn: null });
-  const [split, unsplit] = C.rows([deal, { ...deal, carryDay: null }]);
+  const [split, unsplit, withoutNotional] = C.rows([deal, { ...deal, carryDay: null }, { ...deal, notionalRub: null }]);
   assert.equal(split.relativeBase, 200000);
   near(split.netBp / 100, split.carryDay * 365 * 100 / 200000);
   assert.equal(unsplit.netBp, null);
+  assert.equal(withoutNotional.netBp, null);
   const summary = C.summarize([split, unsplit]);
   assert.equal(summary.net, split.carryDay);
   assert.deepEqual(summary.noCarry, [unsplit]);

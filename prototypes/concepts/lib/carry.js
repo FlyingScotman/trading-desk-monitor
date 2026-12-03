@@ -56,10 +56,11 @@
   };
 
   // ---------- подписи ----------
-  // почему нет прогноза (code позиции): качество оценки, not_a_bond, base_mismatch, core_<код>
+  // почему нет прогноза (code позиции)
   C.REASON = {
     not_valued: 'не оценена',
-    not_a_bond: 'не облигация: кэрри свопов, РЕПО и FX пока не подключено',
+    not_a_bond: 'нет бумаги или количества',
+    no_horizon: 'ядро не дало горизонт сделки',
     base_mismatch: 'стартовая PV ядра не совпала с прогоном',
     market_value: 'оценка по рыночной стоимости, не ядром',
     reported: 'оценка по отчёту, не ядром',
@@ -74,6 +75,14 @@
     if (C.REASON[code]) return C.REASON[code];
     if (/^core_/.test(code)) return 'ядро отклонило: ' + code.slice(5);
     return 'оценка ниже точной: ' + code;
+  };
+  const PRICED = { stale_price: 'по прошлой цене', market_value: 'по рыночной цене', model_price: 'по модельной цене' };
+  C.qualText = function (r) {
+    if (r.isCash) return 'остатки ДС';
+    if (!r.covered) return r.reason;
+    if (r.carryMethod === 'derivative') return 'сделка: кэрри ядра';
+    if (r.carryMethod === 'redeemed') return 'погашается до горизонта';
+    return PRICED[r.quality] || (r.quality === 'assumed' ? 'с допущениями' : 'точная');
   };
   C.FUNDING_STATE = { funded: 'фондируется', not_funded: 'не фондируется по MV', problem: 'проблема', not_configured: 'не настроено', not_valued: 'не оценена' };
   C.FUNDING_SOURCE = { adapter: 'правило адаптера', settings: 'правило в настройках', settings_override: 'правило настроек поверх адаптера',
@@ -99,7 +108,8 @@
       const p = P[x.positionId] || null, b = B[x.bookId] || {};
       const own = opts.repr && x.inCcy && x.ccy === opts.repr;  // в своей валюте: inCcy как есть
       const pick = key => own && x[key] != null && Number.isFinite(x.inCcy[key]) ? x.inCcy[key] : m(x[key]);
-      const carry = pick('carry'), funding = ok ? pick('funding') : null;
+      const hasFunding = ok || (x.carryMethod === 'derivative' && x.fundingState === 'not_funded');
+      const carry = pick('carry'), funding = hasFunding ? pick('funding') : null;
       const dv01 = m(x.dv01), cs01 = m(x.cs01);
       const floater = p ? C.isFloater(p) : C.FLOAT_KINDS.includes(x.kind);
       const r = {
@@ -109,10 +119,11 @@
         quality: x.quality, covered: carry != null, carry, funding,
         notionalRub: x.notionalRub ?? null, notionalInRepr: m(x.notionalRub),
         net: carry == null || funding == null ? null : carry + funding,
-        fundingState: ok ? x.fundingState : (resp.fundingStatus === 'not_configured' ? 'not_configured' : x.fundingState),
+        fundingState: hasFunding ? x.fundingState : (resp.fundingStatus === 'not_configured' ? 'not_configured' : x.fundingState),
         fundingSource: x.fundingSource, fundingRate: x.fundingRate || null, fundingRuleId: x.fundingRuleId || null, fundingNote: x.fundingNote || null,
         spreadRoll: pick('spreadRoll'), spreadRollBp: x.spreadRollBp == null ? null : x.spreadRollBp, spreadCurve: x.spreadCurve || null,
-        carryMethod: x.carryMethod || null, code: x.code || null, detail: x.detail || null, reason: C.reasonText(x.code),
+        carryMethod: x.carryMethod || null, received: x.received ?? null, code: x.code || null,
+        detail: x.detail || null, reason: C.reasonText(x.code),
         fxRate: x.fxRate == null ? null : x.fxRate, inCcy: x.inCcy || null,
         dv01, cs01, floater, denom: floater ? 'CS01' : 'DV01', carryDv01: C.perDv01(carry, floater ? cs01 : dv01),
         raw: x,

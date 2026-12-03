@@ -562,7 +562,7 @@ export interface paths {
         };
         /**
          * Concepts Carry
-         * @description The forward carry of a run to a horizon (TDM#66, ``scenario.carry``): per position core's horizon carry (coupon, pull, roll-down; the spread held, the curves static) and the funding of the period apart (TDM#168), net their sum; totals by book, entity, currency and kind. Funding not configured: null, not 0
+         * @description Forward carry on the run's market for bonds and derivatives, with position funding and net. Derivative carry uses core's trade horizon with spot held. Group totals are by book, entity, currency and kind. Unknown funding is null. Covered derivatives have zero position funding.
          */
         get: operations["concepts_carry_api_v1_concepts_carry_get"];
         put?: never;
@@ -1409,8 +1409,8 @@ export interface components {
         /**
          * CarryPosition
          * @description One position's carry to the horizon, RUB, signed (``inCcy``: in its currency).
-         *     ``carry = coupon + pull + rolldown`` (core ``horizon_portfolio``, the curves carried), ``+ spreadRoll`` with
-         *     spread=curve; null with ``code`` when there is no forecast.
+         *     Bond carry is ``coupon + pull + rolldown + spreadRoll``. Derivative carry is core's forward change in
+         *     value plus roll-down with spot held. Carry is null with ``code`` when there is no forecast.
          */
         CarryPosition: {
             /** Positionid */
@@ -1432,17 +1432,17 @@ export interface components {
             quality: string | null;
             /**
              * Carry
-             * @description The whole change of value to the horizon (coupons received + the change of the dirty price, the curves carried): coupon + pull + rolldown (core horizon_pnl_rub) + spreadRoll; the screen's one «Кэрри» column
+             * @description The whole change of value to the horizon: core horizon_pnl_rub with any bond spreadRoll. The screen's «Кэрри» column
              */
             carry: number | null;
             /**
              * Coupon
-             * @description Coupons received + the change of the accrued coupon to the horizon
+             * @description For bonds, coupons received plus the change in accrued coupon
              */
             coupon: number | null;
             /**
              * Pull
-             * @description The rest of core's carry_rub: the clean price's drift on today's forwards at the held spread (the pull to par)
+             * @description For bonds, the clean price's drift on today's forwards at the held spread (the pull to par)
              */
             pull: number | null;
             /**
@@ -1450,6 +1450,11 @@ export interface components {
              * @description Core's rolldown_rub: the curve keeping its shape
              */
             rolldown: number | null;
+            /**
+             * Received
+             * @description Signed derivative cash flows through the horizon in RUB at the run's spot, without discounting or reinvestment. Only for derivatives
+             */
+            received?: number | null;
             /**
              * Funding
              * @description Funding over (run date, horizon], RUB (negative: a cost); 0 when the position is not funded on its MV, null when unknown or not configured
@@ -1514,17 +1519,17 @@ export interface components {
             spreadRollBp?: number | null;
             /**
              * Spreadcurve
-             * @description spread=curve: the rating grade whose peer curve it rolled on («A (для A+)»: a neighbouring grade's), or why the spread is held: no_rating, no_peer_curve, ofz_held, floater_held, perpetual_held, not_rub, redeemed, no_cs01, no_quote, not_covered
+             * @description spread=curve: the rating grade whose peer curve it rolled on («A (для A+)»: a neighbouring grade's), or why the spread is held: no_rating, no_peer_curve, ofz_held, floater_held, perpetual_held, not_rub, redeemed, no_cs01, no_quote, not_covered. Null for derivatives
              */
             spreadCurve?: string | null;
             /**
              * Carrymethod
-             * @description core: core's horizon_portfolio; redeemed: the bond's last flow is paid by the horizon, carried as cash (received - the start's dirty PV, no roll-down); null without a forecast
+             * @description core: bond horizon_portfolio. Redeemed: a bond's cash received less its starting dirty PV. Derivative: core trade horizon with spot held, coupon and pull null. Null without a forecast
              */
-            carryMethod?: ("core" | "redeemed") | null;
+            carryMethod?: ("core" | "redeemed" | "derivative") | null;
             /**
              * Code
-             * @description Why there is no carry forecast: the quality, not_a_bond, base_mismatch, core_<code>; null when covered
+             * @description Why there is no carry forecast: valuation quality, not_a_bond (missing security or quantity), base_mismatch, no_horizon (core gave no trade horizon), or core_<code>. Null when covered
              */
             code: string | null;
             /** Detail */
@@ -1538,7 +1543,7 @@ export interface components {
         CarrySums: {
             /**
              * Carry
-             * @description Sum over the covered positions (coupon + pull + rolldown + spreadRoll)
+             * @description Sum of carry over covered bonds and derivatives
              */
             carry: number | null;
             /** Coupon */
