@@ -29,6 +29,7 @@ from psycopg.rows import dict_row
 from .. import funding_settings, settings_detect, settings_forms
 from ..inbox import runner, scan
 from ..inbox.loader import CONFIG_NAME_RE, check_config_files, check_settings_tabs, load_adapter
+from ..mailer import flash_settings
 from ..marketdata import hubhistory
 from ..marketdata.hub import hub_check
 from ..settings import (
@@ -138,6 +139,8 @@ def settings_payload() -> dict[str, Any]:
     except SettingsError as e:
         st, error = None, error or str(e)
     stored = {k: v for k, v in doc.items() if k not in READ_ONLY_KEYS}
+    if flash_settings.check(stored.get(flash_settings.KEY)):
+        stored.pop(flash_settings.KEY)
     # TDM#468: the list shows what is in force: the old flag (file or environment) is «включать» while the new key is
     # not set; an explicit «exclude» is the list's default
     if stored.get("off_report_derivatives") in (None, ""):

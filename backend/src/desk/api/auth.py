@@ -83,7 +83,8 @@ CSRF_EXEMPT = frozenset({"/api/v1/auth/login", "/api/v1/auth/setup"})
 """No session yet, so no token: these need JSON and a same-site ``Origin`` instead."""
 AUDITED = (("/api/v1/settings", "settings"), ("/api/v1/adapter", "adapter"), ("/api/v1/update", "update"),
            ("/api/v1/acquisition", "acquisition"), ("/api/v1/adapter-services", "adapter_services"),
-           ("/api/v1/scenario-jobs", "scenario_job"), ("/api/v1/autopilot/run", "autopilot_run"))
+           ("/api/v1/scenario-jobs", "scenario_job"), ("/api/v1/autopilot/run", "autopilot_run"),
+           ("/api/v1/reports/flash-email", "flash_email"))
 """State-changing requests the middleware records (path prefix, action); users, logins and aliases record
 themselves, with their details."""
 _LOOPBACK_NAMES = ("localhost", "127.0.0.1", "::1")
@@ -661,9 +662,9 @@ def _login_redirect(request: Request, extra: str = "") -> Response:
 
 
 def _audited(request: Request) -> str | None:
-    if request.method in SAFE_METHODS:
-        return None
     path = request.url.path
+    if request.method in SAFE_METHODS or path == "/api/v1/reports/flash-email/preview":
+        return None
     for prefix, action in AUDITED:
         if path == prefix or path.startswith(prefix + "/"):
             return action
@@ -719,16 +720,24 @@ def install(app: FastAPI, error: Callable[..., Response]) -> None:
         if action is not None and response.status_code not in (401, 403, 415, 422):  # refused before acting
             detail = {"method": request.method, "status": response.status_code, **({"keys": keys} if keys else {})}
             await run_in_threadpool(_audit_quietly, app.state.store_url, actor(request), action, path,
-                                    response.status_code < 400, client_ip(request), detail)
+                                    response.status_code < 400, client_ip(request), detail,
+                                    getattr(request.state, "flash_email_delivery_id", None))
         return response
 
     app.include_router(router)
 
 
 def _audit_quietly(store_url: str, who: str, action: str, target: str, ok: bool, ip: str | None,
-                   detail: dict[str, Any]) -> None:
+                   detail: dict[str, Any], delivery_id: int | None = None) -> None:
     try:
         with psycopg.connect(store_url, autocommit=True, connect_timeout=3) as con:
+            if delivery_id is not None and (delivery := con.execute(
+                "SELECT mode, status, run_id, cardinality(recipients) FROM email_delivery WHERE delivery_id = %s",
+                (delivery_id,),
+            ).fetchone()):
+                mode, status, run_id, recipients = delivery
+                detail.update(mode=mode, status=status, run_id=run_id, recipients=recipients)
+                ok = status == "sent"
             audit(con, who, action, target, ok=ok, ip=ip, detail=detail)
     except psycopg.Error as e:
         log.warning("audit not recorded (%s %s): %s", action, target, e)

@@ -438,7 +438,8 @@ def app_section(started_at: datetime | None, now: datetime) -> dict[str, Any]:
     for k in sorted(os.environ):
         if k.startswith("DESK_"):
             v = os.environ[k].strip()
-            env[k] = v if _FLAG_OR_NUMBER.match(v) else ("set" if v else "empty")
+            secret = k.endswith(("_PASSWORD", "_TOKEN"))
+            env[k] = v if not secret and _FLAG_OR_NUMBER.match(v) else ("set" if v else "empty")
     for k in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"):
         env[k] = "set" if (os.environ.get(k) or os.environ.get(k.lower())) else "unset"
     return {

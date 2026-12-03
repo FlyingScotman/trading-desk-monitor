@@ -223,12 +223,17 @@ def test_scheduler_thread_starts_and_stops(store_url, tmp_path):
 
 def test_restore_check_restores_into_a_scratch_database_and_compares_counts(store_url, tmp_path):
     _fill(store_url)
+    with store.connect(store_url) as con:
+        # A delivery record survives even after the underlying run is pruned.
+        con.execute("INSERT INTO email_delivery (report, mode, kind, report_date, run_id, status, actor)"
+                    " VALUES ('flash_pnl', 'scheduled', 'report', '2026-10-15', 123, 'sent', 'scheduler')")
     s = _settings(tmp_path)
     b = backup.create(s, store_url)
     _fill(store_url, 2, start=10)  # written after the backup: the drill compares with the backup, not the live data
     rep = backup.restore_check(s, store_url, b.path)
     assert rep["ok"], rep["problems"]
     assert rep["meta"] and rep["tables"] == b.meta["tables"] and rep["rows"] == sum(b.meta["tables"].values())
+    assert rep["tables"]["email_delivery"] == 1 and "0032_email_delivery" in b.meta["migrations"]
     assert rep["schema"] == b.meta["schema"] and rep["migrated"] == []
     assert backup.db_name(store_url) + backup.SCRATCH_SUFFIX not in _dbs(store_url)  # dropped again
     assert _count(store_url, "audit_log") == 5  # the live data untouched

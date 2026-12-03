@@ -157,8 +157,10 @@ def test_diagnostics_run_says_the_swap_terms_without_a_positions_row(diag_run, s
 
 def test_diagnostics_api_and_cli(diag_run, tmp_path, monkeypatch, capsys, stub):
     s, _ = diag_run
+    smtp_password = "958370462731805"
     for k, v in {"DESK_HOME": str(s.home), "DESK_ENV_FILE": str(tmp_path / "none.env"), "DESK_STORE_URL": s.store_url,
                  "DESK_HUB_URL": s.hub_url, "DESK_HUB_TOKEN": TOKEN, "DESK_SNAPSHOT_CACHE": str(s.snapshot_cache),
+                 "DESK_SMTP_PASSWORD": smtp_password,
                  "DESK_INBOX_DIRS": str(tmp_path / "in"), "DESK_INBOX_ARCHIVE": str(s.inbox_archive),
                  "DESK_PRIVATE_ADAPTER_CONFIG": str(CONFIG), "DESK_INBOX_LOOKBACK_DAYS": "0"}.items():
         monkeypatch.setenv(k, v)
@@ -178,6 +180,7 @@ def test_diagnostics_api_and_cli(diag_run, tmp_path, monkeypatch, capsys, stub):
     assert st["bind_host"] and st["probe"] is None and st["last"]["lan"][0]["status"] == "no_response"
     assert doc["app"]["pid_uptime_s"] is not None and doc["runs"]["last"][0]["run_id"] == 1
     assert doc["app"]["env"]["DESK_HUB_TOKEN"] == "set" and doc["app"]["env"]["DESK_INBOX_LOOKBACK_DAYS"] == "0"
+    assert doc["app"]["env"]["DESK_SMTP_PASSWORD"] == "set" and smtp_password not in r.text
     assert TOKEN not in r.text and str(tmp_path) not in r.text
     r = local.get("/api/v1/diagnostics", params={"hub": 0, "download": 1})
     assert re.fullmatch(r'attachment; filename="desk-diagnostics-\d{8}T\d{6}Z\.json"',
@@ -191,7 +194,7 @@ def test_diagnostics_api_and_cli(diag_run, tmp_path, monkeypatch, capsys, stub):
     text = out.read_text(encoding="utf-8")
     assert json.loads(text)["runs"]["last"][0]["as_of"] == "2026-10-15"
     leaked = [v for v in private_values() if v in text]
-    assert not leaked and str(tmp_path) not in text
+    assert not leaked and str(tmp_path) not in text and smtp_password not in text
 
 
 def test_diagnostics_without_a_store_still_reports(tmp_path):
