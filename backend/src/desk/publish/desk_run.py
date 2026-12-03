@@ -272,7 +272,7 @@ def _write(cur: psycopg.Cursor, run_id: int, positions: list[tuple[str, str, Out
                             t["pnl"][k] = (t["pnl"][k] or 0.0) + fund
                         continue
                     v_k = getattr(o.pnl, k, None)
-                    if k == "yield_move" and v_k is None:
+                    if v_k is None and k in ("carry", "rolldown", "yield_move"):
                         continue
                     # the total net of the position's funding and with its liability's FX revaluation
                     net = (fund or 0.0) + getattr(o.pnl, "fx_funding", 0.0) if k == "total" else 0.0

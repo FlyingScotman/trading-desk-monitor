@@ -81,7 +81,7 @@
   function drawHeat(ctx, el, ck) {
     const { K, P, prep } = ctx, f = K.f, esc = K.esc, Hm = P.heatmap(ck.unexplained, ck.thrAbs);
     if (!Hm.data.length) { el.outerHTML = '<div class="k-empty">нет данных: необъяснённое не сохранено ни в одной записи выборки</div>'; return; }
-    const pos = new Map(prep.positions.map(p => [p.ref, p])), name = ref => { const p = pos.get(ref); return p ? (p.name || p.positionId) + ' · ' + p.book : ref.replace('|', ' · '); };
+    const name = ref => { const p = prep.positionByRef.get(ref); return p ? (p.name || p.positionId) + ' · ' + p.book : ref.replace('|', ' · '); };
     if (Hm.capped) el.insertAdjacentHTML('beforebegin', '<p class="hint" id="ckHeatCap" style="margin:0 0 4px">показаны ' + Hm.refs.length + ' из ' + Hm.total + ' позиций с наибольшим необъяснённым</p>');
     el.style.height = (Hm.refs.length * 22 + 110) + 'px';
     const c = K.chart(el, () => ({
@@ -98,8 +98,8 @@
   }
 
   function drawList(ctx, box, ck, labels) {
-    const { K, P, prep, state } = ctx, f = K.f, esc = K.esc, ui = state.ui, all = ck.findings || [];
-    const list = ui.chk ? all.filter(x => x.check === ui.chk) : all, pos = new Map(prep.positions.map(p => [p.ref, p]));
+    const { K, P, state } = ctx, f = K.f, esc = K.esc, ui = state.ui, all = ck.findings || [];
+    const list = ui.chk ? all.filter(x => x.check === ui.chk) : all;
     box.querySelector('#ckTitle').textContent = (ui.chk ? labels.get(ui.chk) + ': ' : 'Все находки: ') + list.length;
     const clr = box.querySelector('#ckClr');
     clr.innerHTML = ui.chk ? '<button class="k-btn" id="ckAll">Показать все</button>' : '';
@@ -111,7 +111,7 @@
       return k === 'rub' ? (Math.abs(v) < 1e4 ? f.n(v, 0) + ' <span class="mut3">RUB</span>' : f.mn(v, 2) + ' <span class="mut3">млн</span>') : k === 'price' ? f.px(v) + ' <span class="mut3">цена</span>' : k === 'share' ? f.pct(v * 100, 1) : f.n(v, 0) + ' <span class="mut3">шт.</span>';
     };
     const who = x => {
-      if (x.ref) { const p = pos.get(x.ref); return '<button class="link" data-ref="' + esc(x.ref) + '" data-d="' + esc(x.date || '') + '" title="Открыть позицию на этот день (E)">' + esc(x.name || (p && p.name) || x.positionId) + '</button> <span class="mut3">' + esc(x.book || '') + '</span>'; }
+      if (x.ref) return '<button class="link" data-ref="' + esc(x.ref) + '" data-d="' + esc(x.date || '') + '" title="Открыть позицию на этот день (E)">' + positionName(ctx, x) + '</button> <span class="mut3">' + esc(x.book || '') + '</span>';
       return x.check === 'fxrev' && x.name ? 'валюта ' + esc(x.name) + ' <span class="mut3">· весь портфель</span>' : '<span class="mut3">весь портфель</span>';
     };
     const el = box.querySelector('#ckList');
@@ -121,6 +121,12 @@
       : '<p class="k-empty">' + (ui.chk ? 'У этой проверки находок нет.' : 'Находок нет.') + '</p>';
     el.querySelectorAll('[data-ref]').forEach(b => b.onclick = () => ctx.openPosition(b.dataset.ref, b.dataset.d || null));
   }
+
+  const named = (ctx, row) => ctx.prep.positionByRef.get(row.ref) || ctx.K.aliasRow(row);
+  const positionName = (ctx, row) => {
+    const p = named(ctx, row);
+    return ctx.K.nameCell(p, p.name || row.positionId);
+  };
 
   // «Необъяснённое» (TDM#436, TDM#442): other + reported of the period by reason first (its split by method and its
   // largest positions in the row's tip; a click filters the table), by method group second, by valuation quality; daily
@@ -139,7 +145,7 @@
     const mn = v => (v == null ? NA() : f.mn(v, 2));
     const bar = g => '<span class="n">' + mn(g.total) + '</span><span class="bars' + (g.total < 0 ? ' l' : '') + '"><span class="bar" style="width:' + Math.max(2, Math.round(Math.abs(g.total || 0) / max * 92)) + 'px;background:' + col(g) + '"></span></span>';
     const rtip = r => [r.tip, ...(r.methods || []).map(m => (m.method || 'метод не указан') + ': ' + f.mn(m.total, 2) + ' млн, ' + m.rows + ' зап.'),
-      ...(r.top || []).length ? ['крупнейшие: ' + r.top.map(t => (t.name || t.positionId) + ' ' + f.mn(t.total, 2)).join('; ')] : []].filter(Boolean).join('\n');
+      ...(r.top || []).length ? ['крупнейшие: ' + r.top.map(t => (named(ctx, t).name || t.positionId) + ' ' + f.mn(t.total, 2)).join('; ')] : []].filter(Boolean).join('\n');
     const reasons = V.reasons.length ? '<h4>по причине</h4>' + V.reasons.map(r => '<button class="nm link why" data-reason="' + esc(r.key) + '" aria-pressed="' + (ui.whyReason === r.key) + '" title="' + esc(rtip(r)) + '"><span class="sw" style="background-color:' + col(r) + '"></span>' + esc(r.label) + ' <span class="mut3">· ' + r.rows + ' зап.</span></button>' + bar(r)).join('') : '';
     const bars = '<h4>' + (V.reasons.length ? 'по методу расчёта' : 'по методу расчёта (причины не записаны)') + '</h4>' + V.groups.map(g => '<span class="nm" title="' + esc(g.tip) + '"><span class="sw" style="background-color:' + col(g) + '"></span>' + esc(g.label) + ' <span class="mut3">· ' + g.rows + ' зап.</span></span>' + bar(g)).join('');
     const qual = V.quality.length ? '<h4>по качеству оценки D</h4>' + V.quality.map(q => '<span class="nm">' + esc(q.label) + ' <span class="mut3">· ' + q.rows + ' зап.</span></span><span class="n">' + mn(q.total) + '</span><span></span>').join('') : '';
@@ -175,7 +181,7 @@
     const sw = c => '<span class="sw" style="background-color:' + ctx.P.colour(K, c) + '"></span>';
     const lbl = only ? (V.reasons.find(r => r.key === only) || {}).label : null;
     el.innerHTML = (rows.length ? '<table class="k-tbl" data-vk="c19-period-unexpl-top" data-title="Крупнейшие позиции по необъяснённому, ' + UNIT + '"><thead><tr><th class="stick">Позиция</th><th>Книга</th><th class="n">Необъяснённое + отчёты</th><th>Причина</th><th>Метод</th><th>Качество оценки</th><th>Примечание</th></tr></thead><tbody>' +
-      rows.map(t => '<tr><td class="stick"><button class="link" data-ref="' + esc(t.ref) + '" title="Открыть позицию (E)">' + esc(t.name || t.positionId) + '</button></td><td>' + esc(t.book) + '</td><td class="n">' + (t.total == null ? NA() : f.mn(t.total, 2)) + '</td>' +
+      rows.map(t => '<tr><td class="stick"><button class="link" data-ref="' + esc(t.ref) + '" title="Открыть позицию (E)">' + positionName(ctx, t) + '</button></td><td>' + esc(t.book) + '</td><td class="n">' + (t.total == null ? NA() : f.mn(t.total, 2)) + '</td>' +
         '<td>' + (t.reasonLabel ? sw(t.reasonColor) + esc(t.reasonLabel) + ((t.reasons || []).length > 1 ? ' <span class="mut3">и ещё ' + (t.reasons.length - 1) + '</span>' : '') : '<span class="mut3">—</span>') + '</td>' +
         '<td>' + sw(t.color) + esc(t.groupLabel) + ' <span class="mut3">' + esc((t.methods || []).map(m => m || 'метод не указан').join(', ')) + '</span></td>' +
         '<td>' + esc((t.quality || []).map(V.qualityLabel).join(', ')) + '</td><td class="txt" title="' + esc(reason(t).join(' · ')) + '">' + (reason(t).length ? esc(cut(reason(t).join(' · '))) : '<span class="mut3">—</span>') + '</td></tr>').join('') + '</tbody></table>'

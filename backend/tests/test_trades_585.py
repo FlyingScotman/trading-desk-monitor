@@ -5,6 +5,7 @@ screens (C01, C03, C05, C14) under the books of the header. Synthetic data only 
 
 from __future__ import annotations
 
+import csv
 import shutil
 import uuid
 from datetime import UTC, date, datetime
@@ -96,7 +97,15 @@ def test_the_summary_counts_the_books_of_the_header(store_url, tmp_path: Path) -
     inbox = tmp_path / "in"
     inbox.mkdir()
     for n in ("trades_20261020_1100.csv", "trades_20261020_1500.csv"):
-        shutil.copy(DS / n, inbox / n)
+        with (
+            (DS / n).open(encoding="utf-8-sig", newline="") as source,
+            (inbox / n).open("w", encoding="utf-8-sig", newline="") as target,
+        ):
+            reader = csv.DictReader(source, delimiter=";")
+            writer = csv.DictWriter(target, fieldnames=[*reader.fieldnames, "isin"], delimiter=";")
+            writer.writeheader()
+            for row in reader:
+                writer.writerow({**row, "isin": "XS0000000001" if row["source_instrument_id"] == "SEC-26238" else ""})
     with store.connect(store_url) as con:
         assert scan.scan(con, _settings(tmp_path, inbox)).ok
     c = TestClient(create_app(store_url))
@@ -107,6 +116,9 @@ def test_the_summary_counts_the_books_of_the_header(store_url, tmp_path: Path) -
     assert set(every["by_book"]) == {"D1", "T1"} and every["by_book"]["T1"]["trades"] == 3
     assert every["by_book"]["T1"]["last_trade_ts"] is not None
     assert len(every["top"]) == 4 and all(t["origin"] == "file" for t in every["top"])  # the live ones, the latest first
+    by_id = {r["trade_id"]: r for r in full["rows"]}
+    assert any(t["isin"] for t in every["top"])
+    assert all(t["isin"] == by_id[t["trade_id"]]["isin"] for t in every["top"])
     ts = [t["trade_ts"] for t in every["top"]]
     assert ts == sorted(ts, reverse=True)
     assert [x["origin"] for x in every["sources"]] == ["file"]

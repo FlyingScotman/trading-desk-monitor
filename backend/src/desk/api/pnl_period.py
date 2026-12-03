@@ -195,7 +195,8 @@ def _kind_fact(r: dict[str, Any]) -> dict[str, Any]:
 def identity(r: dict[str, Any], gov: frozenset[str]) -> dict[str, Any]:
     group, kind = kind_of(_kind_fact(r), gov)
     return {"ref": f"{r['book']}|{r['positionId']}", "book": r["book"], "positionId": r["positionId"],
-            "name": r["name"], "instrument": r["instrument"], "ccy": r["ccy"], "kind": kind, "group": group,
+            "name": r["name"], "isin": r.get("isin"), "instrument": r["instrument"], "ccy": r["ccy"],
+            "kind": kind, "group": group,
             "curve": r.get("curve"), "rating": r.get("rating"), "issuer": r.get("issuer")}
 
 

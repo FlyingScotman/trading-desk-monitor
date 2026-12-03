@@ -1,5 +1,6 @@
 /*
  * KIT — общие компоненты концептов (нужны mock.js и ../echarts.min.js).
+ * В строках сервера имя бумаги и ISIN идут вместе. KIT.aliasRow / KIT.aliasOf подставляют алиас из M.aliases.
  *
  *  KIT.f.*                — форматирование (тыс ₽/бп, mm, bn, б.п., даты)
  *  KIT.negFmt, KIT.setNegFmt(v) — отрицательные числа: 'acc' — (1,234.5) красным (по умолчанию), 'minus' — −1,234.5
@@ -816,6 +817,7 @@
   document.addEventListener('concepts-data', e => {
     const d = (e && e.detail) || {};
     if (d.error) return K.dataError(d.error, d.gone);
+    if (d.name === 'aliases') K.renameKnown();
     if (d.name === 'aliases' || d.name === 'shortNames') { K.patchNames(); fire('alias'); }
     fire('data');
   });
@@ -865,7 +867,10 @@
   // где все позиции закрыты, виден в чипах фильтра и снимается, как и на C19. Карточки у такой позиции нет (M.pos её не знает). issuer — выбор эмитента экрана C13.
   K.closedList = issuer => (M.pnlClosed || []).filter(c => (issuer == null || c.issuer === issuer) &&
     SC.rowIn(filt, { book: c.book, ccy: c.ccy, entity: c.entity, desk: c.desk, portfolio: c.portfolio || '—' }, portsOff())).map(c => ({
-    id: c.positionId, name: c.name || c.positionId, exchName: c.name || c.positionId, searchText: [c.name, c.instrument, c.positionId, c.book, c.issuer].join(' ').toLowerCase(),
+    id: c.positionId, name: c.name || c.positionId, exchName: c.exchName || c.name || c.positionId,
+    alias: c.alias || null, isin: c.isin || null,
+    searchBase: [c.exchName || c.name, c.isin, c.instrument, c.positionId, c.book, c.issuer].join(' ').toLowerCase(),
+    searchText: [c.name, c.exchName, c.isin, c.instrument, c.positionId, c.book, c.issuer].join(' ').toLowerCase(),
     issuer: c.issuer || null, issuerName: c.issuer || '—', book: c.book, bookName: c.bookName || c.book, ccy: c.ccy || '—', portfolio: c.portfolio || '—',
     group: 'closed', groupLabel: 'закрыта в периоде', kind: 'closed', kindLabel: 'закрытые позиции', tenor: 0, mv: 0, notional: 0, closed: true,
     pnlMtd: c.mtd, pnlYtd: c.ytd }));
@@ -1631,6 +1636,7 @@
     // строки: [{p, v}] — из spec.rows или spec.list+val
     const all = spec.rows || spec.list.map(p => ({ p, v: typeof spec.val === 'function' ? spec.val(p) : p[spec.val] }));
     const rows = all.filter(r => r.v && Math.abs(r.v) > 1e-9);
+    const closed = rows.filter(r => r.p.closed && r.p.searchBase != null);
     // ни одно значение не посчитано (все null, #333, B1) — итог «—», а не 0
     const tot = all.length && M.sum(all, 'v') == null ? null : rows.reduce((s, r) => s + r.v, 0);
     const fmtTot = v => v == null ? '<span class="mut3" title="не посчитано">—</span>' : fmt(v);
@@ -1646,6 +1652,10 @@
     K.seg(viewBox, [['table', 'таблица'], ['chart', 'график']], view, v => { view = v; draw(); });
     inp.oninput = () => { q = inp.value.toLowerCase(); draw(); };
     function draw() {
+      closed.forEach(({ p }) => {
+        K.aliasRow(p);
+        p.searchText = (p.alias ? p.alias.toLowerCase() + ' ' : '') + p.searchBase;
+      });
       const D = DIMS.find(d => d[0] === dim);
       const g = Object.create(null);
       rows.filter(r => !q || r.p.searchText.includes(q)).forEach(r => { const k = D[2](r.p); (g[k] = g[k] || { k, label: D[3](r.p), v: 0, n: [], p: r.p }).v += r.v; g[k].n.push(r); });
@@ -1672,7 +1682,7 @@
         list.map(x => {
           cum += Math.abs(x.v);
           const stripe = dim === 'issuer' || dim === 'pos' ? K.issuerColor(x.p.issuer) : dim === 'ccy' ? K.ccyColor(x.k) : 'transparent';
-          return '<tr class="row" data-k="' + esc(x.k) + '"><td class="stripe" style="background:' + stripe + '"></td><td style="max-width:240px;overflow:hidden;text-overflow:ellipsis" title="' + esc(x.label + (dim === 'pos' ? ' · ' + x.p.issuerName : '')) + '">' + esc(x.label) + (dim === 'pos' ? ' <span class="mut3">' + esc(x.p.issuerName) + '</span>' : '') + '</td>' +
+          return '<tr class="row" data-k="' + esc(x.k) + '"><td class="stripe" style="background:' + stripe + '"></td><td style="max-width:240px;overflow:hidden;text-overflow:ellipsis" title="' + esc(x.label + (dim === 'pos' ? ' · ' + x.p.issuerName : '')) + '">' + (dim === 'pos' ? K.nameCell(x.p, x.label) + ' <span class="mut3">' + esc(x.p.issuerName) + '</span>' : esc(x.label)) + '</td>' +
             (dim === 'pos' ? '<td class="mut">' + esc(x.p.book) + '</td><td>' + K.ccyTag(x.p.ccy) + '</td><td class="n"' + K.csvv(() => f.mn(x.p.notional, 2)) + '>' + f.mn(x.p.notional, 2) + '<span class="mut3">mm ' + esc(x.p.ccy) + '</span></td>' : '<td class="n mut">' + x.n.length + '</td>') +
             '<td class="n">' + (dim === 'pos' && x.p.mv == null ? '—' : f.mn(mvOf(x), 1)) + '</td>' +
             '<td class="n ' + f.cls(x.v) + '">' + fmt(x.v) + '</td><td>' + K.bar(x.v, max) + '</td><td class="n mut">' + Math.round(Math.abs(x.v) / absTot * 100) + '%</td><td class="n mut3">' + Math.round(cum / absTot * 100) + '%</td></tr>';
@@ -1686,6 +1696,7 @@
         if (dim === 'pos') K.card(x.k); else K.drill(Object.assign({}, spec, { title: spec.title + ' · ' + x.label, rows: x.n, dim: 'pos' }));
       });
     }
+    if (closed.length) K.live(o.el, 'alias', draw);
     draw();
     return o;
   };
@@ -3340,7 +3351,7 @@
   } catch (e) { }
 
   // ---------- свопы и РЕПО, оценённые ядром (#201): панель C02 ----------
-  // данные: p.ratesCore (extra.swaps / extra.repos / extra.index_fixings, lib/real.js), M.indexFixings (фиксинги прогона),
+  // строки панели берутся из extra.swaps / extra.repos (p.ratesCore в lib/real.js); фиксинги прогона — M.indexFixings,
   // M.derivParallel() — параллельный отчёт /api/v1/runs/{id}/derivatives (ядро и отчёт по позициям, допуск, причины;
   // state 'unavailable' — сервер не ответил, 'not_computed' — прогон до блока).
   // Суммы ядра и отчёта — в рублях прогона, на экране — в валюте отчёта (как все суммы страниц); риск — p.dv01ByCurve.
@@ -3673,7 +3684,10 @@
     if (!L.length) return '';
     const by = {}; L.forEach(c => { by[c.ccy || '—'] = (by[c.ccy || '—'] || 0) + (c.notional || 0); });
     const d = f.date(run.date), dm = run.date.slice(8, 10) + '.' + run.date.slice(5, 7), cc = Object.keys(by).sort((a, b) => ((M.ccyOrder[a] ?? 99) - (M.ccyOrder[b] ?? 99)) || a.localeCompare(b));
-    const tip = 'Были в прогоне за ' + d + ', в этом прогоне их нет (закрыты, погашены, убраны из книги): ' + L.slice(0, 12).map(c => c.name + ' — ' + f.mn(c.notional, 2) + ' mm ' + (c.ccy || '') + (c.book ? ' (' + c.book + ')' : '')).join('; ') +
+    const tip = 'Были в прогоне за ' + d + ', в этом прогоне их нет (закрыты, погашены, убраны из книги): ' + L.slice(0, 12).map(c => {
+      const source = K.aliasTip(c);
+      return c.name + (source ? ' (' + source + ')' : '') + ' — ' + f.mn(c.notional, 2) + ' mm ' + (c.ccy || '') + (c.book ? ' (' + c.book + ')' : '');
+    }).join('; ') +
       (L.length > 12 ? '; ещё ' + (L.length - 12) : '') + '. Под фильтром шапки';
     return '<span class="k-dtl" title="' + esc(tip) + '">Закрыто с ' + esc(dm) + ': <b>' + f.n(L.length, 0) + '</b> поз. <span class="mut3">· ' + cc.map(c => f.mns(-by[c], 1) + ' mm ' + esc(c)).join(' · ') + '</span></span>';
   };
@@ -3682,9 +3696,7 @@
     issuer: { key: 'issuerName', label: 'Эмитент', filter: true, title: 'эмитент (у деривативов — контрагент)', fmt: (v, r) => '<b style="color:' + K.issuerColor(r.issuer) + '">●</b> ' + esc(v) },
     name: { key: 'name', label: 'Бумага', noHide: true, fmt: (v, r) => K.nameCell(r, v) + (r.tradedToday ? ' ' + K.tradesTag(r) : '') + K.offReportTag(r) + K.curveProxyTag(r) },
     isin: { key: 'isin', label: 'ISIN', fmt: v => '<span class="mono mut">' + esc(v || '—') + '</span>' },
-    // «Имя» (TDM#802): короткое имя бумаги (своё ?? биржевое), где его нет — обычное название (алиас ?? биржевое); сортировка, поиск и CSV — по
-    // показанному тексту (val), подсказка короткого имени — полное название
-    nameShort: { key: 'nameShort', label: 'Имя', val: r => K.shownName(r), title: 'короткое имя бумаги (своё или биржевое), а если его нет — её название; у короткого имени полное название — в подсказке ячейки', fmt: (v, r) => K.shownNameCell(r, v) },
+    nameShort: { key: 'nameShort', label: 'Имя', val: r => K.shownName(r), title: 'своё короткое имя → своё полное → биржевое короткое → биржевое полное', fmt: (v, r) => K.shownNameCell(r, v) },
     short: { key: 'shortName', label: 'Кор. имя', title: 'короткое имя бумаги: своё (карточка, ✎) или биржевое (MOEX SHORTNAME); если своё — биржевое в подсказке', fmt: (v, r) => K.shortCell(r, v) },
     ccy: { key: 'ccy', label: 'Вал', fmt: (v, r) => K.ccyTag(r.ccy, r.ccyReported), val: r => M.ccyOrder[r.ccy] ?? 99, filter: r => r.ccy, fltOrder: (a, b) => ((M.ccyOrder[a] ?? 99) - (M.ccyOrder[b] ?? 99)) || a.localeCompare(b) },
     kind: { key: 'kind', label: 'Тип', filter: r => M.kindLabel[r.kind] || r.kind, fmt: (v, r) => '<span class="tagc" style="border-color:' + K.kindColor[v] + '55">' + esc(M.kindShort[v]) + '</span>' },
@@ -4111,15 +4123,33 @@
   // p.name — алиас ?? биржевое имя (p.exchName); алиас хранится на сервере по ISIN (M.aliasApi: PUT
   // /api/v1/instruments/alias, только с компьютера сервера; в демо — в памяти страницы) и подставляется во все позиции
   // бумаги и на все экраны (события 'alias' и 'filter': страницы перерисовываются, поиск ищет по обоим именам)
+  K.aliasOf = isin => (isin && M.aliases && M.aliases[isin] && M.aliases[isin].alias) || null;
+  K.aliasRow = r => {
+    if (!r || !r.isin) return r;
+    if (r.exchName === undefined) r.exchName = r.name ?? null;
+    r.alias = K.aliasOf(r.isin);
+    r.name = r.alias || r.exchName;
+    return r;
+  };
+  K.aliasRows = rows => { (rows || []).forEach(K.aliasRow); return rows; };
+  K.renameKnown = () => {
+    [M.universeRub, M.universeFx, M.marketMovers, M.pnlClosed, M.prevRun && M.prevRun.closed].forEach(K.aliasRows);
+    if (M.marketCal && M.marketCal.renameCal) M.marketCal.renameCal();
+  };
+  K.renameKnown();
+
   K.setAlias = (isin, alias, meta) => {
     alias = alias || null;
+    M.noteAliasEdit?.(isin);
     if (M.aliases) { if (alias) M.aliases[isin] = Object.assign({ alias }, meta || {}); else delete M.aliases[isin]; }
     M.positions.forEach(p => {
       if (p.isin !== isin) return;
       p.alias = alias; p.name = alias || p.exchName;
       p.searchText = (M.searchPrefix ? M.searchPrefix(p) : alias ? alias.toLowerCase() + ' ' : '') + (p.searchBase != null ? p.searchBase : p.searchText);
     });
-    fire('alias'); fire('filter');
+    K.renameKnown();
+    K.patchNames();
+    fire('alias'); fire('filter', { names: true });
   };
   // короткое имя (TDM#776): своё по ISIN ?? биржевое (p.exchShort); то же, что K.setAlias, для p.shortOwn / p.shortName
   K.setShort = (isin, name, meta) => {
@@ -4147,9 +4177,15 @@
 
   // ячейка «Бумага»: у бумаги с алиасом биржевое имя — в подсказке
   // Ячейка позиции помечена data-pn: пришли алиасы (TDM#629) — K.patchNames меняет имя в уже нарисованных таблицах на месте
+  K.aliasTip = r => r?.alias && r.exchName && r.exchName !== r.alias ? 'биржевое имя: ' + r.exchName : '';
+  K.nameTooltip = r => {
+    const tip = K.aliasTip(r);
+    return '<b>' + esc(r.name) + '</b>' + (tip ? '<br>' + esc(tip) : '');
+  };
   K.nameCell = (r, v) => {
     const pos = r && M.pos[r.id], t = esc(v == null ? (r && r.name) : v), mark = r && r.isin && (pos === r || (pos && Object.getPrototypeOf(r) === pos)) && (v == null || v === r.name) ? ' data-pn="' + esc(String(r.id)) + '"' : '';
-    return r && r.alias && r.exchName && r.exchName !== r.alias ? '<span' + mark + ' title="' + esc('биржевое имя: ' + r.exchName) + '">' + t + '</span>' : mark ? '<span' + mark + '>' + t + '</span>' : t;
+    const tip = K.aliasTip(r);
+    return mark || tip ? '<span' + mark + (tip ? ' title="' + esc(tip) + '"' : '') + '>' + t + '</span>' : t;
   };
   // Имена в уже нарисованном: ячейки K.nameCell (data-pn) и элементы с data-card (строка таблицы, ссылка, подпись), чей текст —
   // биржевое имя бумаги: заменяются на месте, страница целиком не перерисовывается (она тяжёлая: C03 — секунда)
@@ -4161,18 +4197,23 @@
     const t = val ? esc(val) : '<span class="mut3">—</span>';
     return mark || tip ? '<span' + mark + tip + '>' + t + '</span>' : t;
   };
-  // ячейка «Имя» (TDM#802): короткое имя, если оно есть, иначе обычное название (K.shownName); у короткого имени полное название — в подсказке
-  // (и биржевое короткое, если показано своё); data-pi — как data-ps: пришли или изменены имена — K.patchNames меняет ячейку на месте
-  K.shownName = r => (r && (r.shortName || r.name)) || '';
+  // «Имя»: своё короткое, алиас, биржевое короткое, биржевое полное. data-pi обновляет ячейку через K.patchNames.
+  K.shownName = r => (r && (r.shortOwn || r.alias || r.exchShort || r.exchName || r.name)) || '';
   K.shownNameTip = r => {
-    if (!r || !r.shortName || !r.name || r.name === r.shortName) return '';
-    return 'полное название: ' + r.name + (r.shortOwn && r.exchShort && r.exchShort !== r.shortOwn ? '\nбиржевое короткое имя: ' + r.exchShort : '');
+    const shown = K.shownName(r);
+    if (!shown) return '';
+    const full = r.alias || r.exchName || r.name, tip = [shown];
+    if (full && full !== shown) tip.push('полное название: ' + full);
+    const source = K.aliasTip(r);
+    if (source) tip.push(source);
+    if (r.shortOwn && r.exchShort && r.exchShort !== shown) tip.push('биржевое короткое имя: ' + r.exchShort);
+    return tip.join('\n');
   };
   K.shownNameCell = (r, v) => {
     const pos = r && M.pos[r.id], val = v === undefined ? K.shownName(r) : v;
     const mark = r && r.isin && (pos === r || (pos && Object.getPrototypeOf(r) === pos)) && val === K.shownName(r) ? ' data-pi="' + esc(String(r.id)) + '"' : '';
-    const tip = K.shownNameTip(r), t = val ? esc(val) : '<span class="mut3">—</span>';
-    return mark || tip ? '<span' + mark + (tip ? ' title="' + esc(tip) + '"' : '') + '>' + t + '</span>' : t;
+    return val ? '<span class="k-shown-name"' + mark + ' title="' + esc(K.shownNameTip(r)) + '">' + esc(val) + '</span>' :
+      '<span class="mut3">—</span>';
   };
   K.patchNames = () => {
     K._gen++;  // память ячеек таблиц — заново; длинные таблицы (K.vwin): строки окна — сразу, остальные при показе
@@ -5067,7 +5108,7 @@
     if (!d || d.error || !(d.top || []).length) return '';
     const side = { buy: 'покупка', sell: 'продажа' };
     return '<div class="lst">' + d.top.map(t => '<a href="' + K.c20Href(d, (t.run_position_id || t.position_id) ? '&pos=' + encodeURIComponent(t.run_position_id || t.position_id) + (d.run_id != null ? '&run_id=' + encodeURIComponent(d.run_id) : '') : '') + '" title="' + esc((t.book_id || '') + ' · ' + (side[t.side] || t.side || '') + (t.trade_ts ? ' · ' + K.hhmm(t.trade_ts) : '')) + '">' +
-      esc(t.source_instrument_name || t.source_instrument_id || t.trade_id) + ' ' + (t.pnl_rub != null ? '<span class="' + f.cls(t.pnl_rub) + '">' + f.s(t.pnl_rub, 0) + ' ₽</span>' : '<span class="mut3">' + esc((d.state_text || K.TRADE_STATE)[t.intraday] || 'PnL нет') + '</span>') + '</a>').join(' · ') + '</div>';
+      K.nameCell(K.aliasRow({ isin: t.isin, name: t.source_instrument_name || t.source_instrument_id || t.trade_id })) + ' ' + (t.pnl_rub != null ? '<span class="' + f.cls(t.pnl_rub) + '">' + f.s(t.pnl_rub, 0) + ' ₽</span>' : '<span class="mut3">' + esc((d.state_text || K.TRADE_STATE)[t.intraday] || 'PnL нет') + '</span>') + '</a>').join(' · ') + '</div>';
   };
 
   // стандартные команды поиска

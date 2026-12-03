@@ -29,7 +29,7 @@ FACTORS = {"carry": ("carry", "rolldown"), "funding": ("funding",), "rates": ("r
            "spread": ("spread",), "yield_move": ("yield_move",), "fx": ("fx_gross", "fx_funding"), "trading": ("new_trades",),
            "other": ("other", "reported")}
 """The pages' PnL factors from the report's components (as ``publish.summary.PNL``, the reported PV with ``other``)."""
-DIMENSIONS = ("book", "bookName", "positionId", "name", "instrument", "ccy", "assetClass", "issuer", "portfolio",
+DIMENSIONS = ("book", "bookName", "positionId", "name", "isin", "instrument", "ccy", "assetClass", "issuer", "portfolio",
               "entity", "desk")
 
 

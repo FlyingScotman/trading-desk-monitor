@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 from desk import store
 from desk.api import create_app
 from desk.api.ocp_bridge import DERIVED_ABSENT, ITEMS_ABSENT, Day, SavedLine, bridge, chain
+from desk.publish.ocp_run import empty_block
 
 D0 = date(2026, 10, 12)
 D1 = date(2026, 10, 13)
@@ -21,6 +22,7 @@ D2 = date(2026, 10, 15)
 D3 = date(2026, 10, 16)
 PATH = "/api/v1/history/ocp/bridge"
 KEY = '["E1","B1","USD"]'
+ISIN = "XS0000000001"
 
 
 def saved(base, *, parts=None, items=None, book="B1", source="report", base_kind="without_derivatives",
@@ -173,8 +175,10 @@ def insert_run(con, on, lines, *, positions=(), derived=(), state="computed", ba
         "private_inputs_hash,position_set_ids,positions_known_at,core_version,backend_version,lineage)"
         " VALUES ('EOD',%s,%s,'eod_final','demo','demo','demo','{}',%s,'test','test','{}') RETURNING run_id",
         (on, on - timedelta(days=1), known_at)).fetchone()[0]
-    ocp = {"status": state, "published": {"basis": "report_base_plus_day", "by_book": [x.row for x in lines]},
-           "inputs": {"base_days": bases or {}}, "lines": list(derived)}
+    by_book = [{"components": [], "outside": {}, "reported": None, "valid_date": None, **x.row} for x in lines]
+    ocp = empty_block(state, "Synthetic OCP", on, published={"basis": "report_base_plus_day", "by_book": by_book},
+                      inputs={"base_days": bases or {}, "cash_units": 0, "liabilities": 0, "trade_terms": 0},
+                      lines=list(derived))
     con.execute("INSERT INTO run_reference VALUES (%s, 'ocp', %s), (%s, 'fx', %s)",
                 (rid, Jsonb(ocp), rid, Jsonb([{"ccy": "USD", "rate": 81.0, "rate_cbr": 80.0}])))
     with con.cursor() as cur:
@@ -191,7 +195,7 @@ def insert_run(con, on, lines, *, positions=(), derived=(), state="computed", ba
 
 def derived_line(amount):
     return {"position_id": "OLD-FWD", "book_id": "B2", "entity": "E1", "ccy": "USD", "component": "fx_legs",
-            "basis": "spot_equivalent", "key": "OLD-FWD", "amount": amount}
+            "basis": "spot_equivalent", "key": "OLD-FWD", "amount": amount, "note": ""}
 
 
 def test_incomplete_derived_breakdown_fails_check_even_when_residuals_cancel(store_url):
@@ -253,19 +257,20 @@ def test_weekend_start_uses_latest_published_day_within_limit(store_url):
 
 
 def test_http_chain_full_items_and_legacy_derived_detail(store_url):
+    fact = {"instr_type": "FX", "isin": ISIN, "name": "Synthetic position"}
     with store.connect(store_url) as con:
         old = saved(D0, parts={"base": 100, "trades": 40}, contributions={"trades": {"items": [trade("TOP", 40, D1)]}})
         a = insert_run(con, D1, [old, saved(None, amount=20, book="B2", source="derived")],
-                       derived=[derived_line(20)], positions=[("OLD-FWD", {"instr_type": "FX"})])
+                       derived=[derived_line(20)], positions=[("OLD-FWD", fact)])
         insert_run(con, D1 + timedelta(days=1), [], state="failed")
         trades = [trade(f"FX{i}", i, D2, pid=f"POS{i}") for i in range(1, 54)]
         b = insert_run(con, D2, [saved(D1, parts={"base": 140, "trades": 1431},
                                      items={"trades": trades}), saved(None, amount=23, book="B2", source="derived")],
-                       derived=[derived_line(23)], positions=[("OLD-FWD", {"instr_type": "FX"})])
+                       derived=[derived_line(23)], positions=[("OLD-FWD", fact)])
         c = insert_run(con, D3, [saved(D2, parts={"base": 1571, "trades": 1},
                                      items={"trades": [trade("LATEST", 1, D3)]}),
                                  saved(None, amount=30, book="B2", source="derived")],
-                       derived=[derived_line(30)], positions=[("OLD-FWD", {"instr_type": "FX"})])
+                       derived=[derived_line(30)], positions=[("OLD-FWD", fact)])
     client = TestClient(create_app(store_url))
     prev = client.get(PATH)
     assert prev.status_code == 200, prev.text
@@ -292,6 +297,11 @@ def test_http_chain_full_items_and_legacy_derived_detail(store_url):
     assert y["itemsAbsent"] == [] and y["factors"] == {"reval_derivatives": 10}
     assert {(i["position_id"], i["pv1"], i["pv2"]) for i in y["items"]["reval_derivatives"]} == {
         ("OLD-FWD", 20, 23), ("OLD-FWD", 23, 30)}
+    full_positions = client.get(PATH + "/items", params=period | {"line": y["key"], "factor": "reval_derivatives"})
+    assert full_positions.status_code == 200
+    assert {(i["isin"], i["name"]) for i in full_positions.json()["items"]} == {(ISIN, "Synthetic position")}
+    origin = client.get(f"/api/v1/runs/{c}/ocp").json()["origins"][0]["items"][0]
+    assert (origin["isin"], origin["name"]) == (ISIN, "Synthetic position")
     assert not any(p.startswith(PATH) for p in client.get("/openapi.json").json()["paths"])
     for params in ({"from": D3}, {"from": D1, "to": D0}, {"to": D3 + timedelta(days=1)},
                    {"from": D3 - timedelta(days=92)}, {"from": "invalid"}):

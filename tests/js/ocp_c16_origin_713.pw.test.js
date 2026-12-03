@@ -67,7 +67,8 @@ test('C16 on a run: «из позиций» lists its positions and balances wit
     const items = dr.locator('[data-c16-origin]');
     assert.equal(await items.count(), 2);
     const pos = await dr.locator('[data-c16-origin="position"]').innerText(), cash = await dr.locator('[data-c16-origin="cash"]').innerText();
-    assert.match(pos, /FXB\|FWD · USD forward · вид строки: PV валютных ног/);
+    assert.match(pos, /USD forward · вид строки: PV валютных ног/);
+    assert.equal(await dr.locator('[data-c16-origin="position"] a').first().getAttribute('title'), 'FXB|FWD');
     assert.match(pos, /вид строки: PV валютных ног · по номиналу; PV \+?3[.,]85 mm · набор позиций/);
     assert.match(pos, /набор позиций от 09\.10\.26 — перенесён с прошлой даты \(6 дн\.\), файл positions_20261012\.csv/);
     assert.match(cash, /остаток на счетах: 2 сч\./);
@@ -149,7 +150,7 @@ test('C16 on a run: a position says what its sum stands on; a nominal comes with
   const { pg, browser, errors } = await openDrawer({ origins: [ORG({ items, sum: 8e6, amount: 8e6, matches: true })], fx: FX });
   try {
     const dr = pg.locator('.k-drawer');
-    const by = async id => dr.locator('[data-c16-origin]', { hasText: 'FXB|' + id }).first();
+    const by = async id => dr.locator('[data-c16-origin]', { has: pg.getByTitle('FXB|' + id, { exact: true }) }).first();
     const basis = async id => (await (await by(id)).locator('[data-c16-origin-basis]').allInnerTexts());
     assert.match((await basis('NOM'))[0], /^по номиналу; PV \+?0[.,]95 mm$/);
     assert.equal((await basis('NOPV'))[0], 'по номиналу; PV нет');

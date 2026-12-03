@@ -419,6 +419,7 @@ class OcpOriginItem(BaseModel):
     pv: float | None = None
     note: str = ""
     name: str | None = Field(None, description="position, liability: the run's name of the instrument")
+    isin: str | None = Field(None, description="position, liability: the security's ISIN for display alias lookup")
     instr_type: str | None = None
     asset_class: str | None = None
     maturity: str | None = None
@@ -1176,8 +1177,8 @@ class CarryCcyAmounts(BaseModel):
 
 class CarryPosition(BaseModel):
     """One position's carry to the horizon, RUB, signed (``inCcy``: in its currency).
-    ``carry = coupon + pull + rolldown`` (core ``horizon_portfolio``, the curves carried), ``+ spreadRoll`` with
-    spread=curve; null with ``code`` when there is no forecast."""
+    Bond carry is ``coupon + pull + rolldown + spreadRoll``. Derivative carry is core's forward change in
+    value plus roll-down with spot held. Carry is null with ``code`` when there is no forecast."""
 
     positionId: str
     bookId: str
@@ -1186,13 +1187,14 @@ class CarryPosition(BaseModel):
     ccy: str | None
     kind: str | None = Field(description="Instrument kind of the risk table (``concepts.instr_kind``)")
     quality: str | None
-    carry: float | None = Field(description="The whole change of value to the horizon (coupons received + the "
-                                "change of the dirty price, the curves carried): coupon + pull + rolldown (core "
-                                "horizon_pnl_rub) + spreadRoll; the screen's one «Кэрри» column")
-    coupon: float | None = Field(description="Coupons received + the change of the accrued coupon to the horizon")
-    pull: float | None = Field(description="The rest of core's carry_rub: the clean price's drift on today's forwards "
+    carry: float | None = Field(description="The whole change of value to the horizon: core horizon_pnl_rub "
+                                "with any bond spreadRoll. The screen's «Кэрри» column")
+    coupon: float | None = Field(description="For bonds, coupons received plus the change in accrued coupon")
+    pull: float | None = Field(description="For bonds, the clean price's drift on today's forwards "
                                "at the held spread (the pull to par)")
     rolldown: float | None = Field(description="Core's rolldown_rub: the curve keeping its shape")
+    received: float | None = Field(default=None, description="Signed derivative cash flows through the horizon in "
+                                   "RUB at the run's spot, without discounting or reinvestment. Only for derivatives")
     funding: float | None = Field(description="Funding over (run date, horizon], RUB (negative: a cost); 0 when the "
                                   "position is not funded on its MV, null when unknown or not configured")
     net: float | None = Field(description="carry + funding; null while either is")
@@ -1219,13 +1221,13 @@ class CarryPosition(BaseModel):
     spreadCurve: str | None = Field(None, description="spread=curve: the rating grade whose peer curve it rolled on "
                                     "(«A (для A+)»: a neighbouring grade's), or why the spread is held: no_rating, "
                                     "no_peer_curve, ofz_held, floater_held, perpetual_held, not_rub, redeemed, no_cs01, no_quote, "
-                                    "not_covered")
-    carryMethod: Literal["core", "redeemed"] | None = Field(None, description="core: core's horizon_portfolio; "
-                                                            "redeemed: the bond's last flow is paid by the horizon, "
-                                                            "carried as cash (received - the start's dirty PV, no "
-                                                            "roll-down); null without a forecast")
-    code: str | None = Field(description="Why there is no carry forecast: the quality, not_a_bond, base_mismatch, "
-                             "core_<code>; null when covered")
+                                    "not_covered. Null for derivatives")
+    carryMethod: Literal["core", "redeemed", "derivative"] | None = Field(
+        None, description="core: bond horizon_portfolio. Redeemed: a bond's cash received less its starting dirty PV. "
+        "Derivative: core trade horizon with spot held, coupon and pull null. Null without a forecast")
+    code: str | None = Field(description="Why there is no carry forecast: valuation quality, not_a_bond (missing "
+                             "security or quantity), base_mismatch, no_horizon (core gave no trade horizon), "
+                             "or core_<code>. Null when covered")
     detail: str | None = None
 
 
@@ -1233,7 +1235,7 @@ class CarrySums(BaseModel):
     """A group's sums, RUB. ``net = carry + funding + fundingNoCarry + fundingBookLevel`` (= ``carry +
     fundingTotal``; a null part counts 0) whenever ``net`` is not null."""
 
-    carry: float | None = Field(description="Sum over the covered positions (coupon + pull + rolldown + spreadRoll)")
+    carry: float | None = Field(description="Sum of carry over covered bonds and derivatives")
     coupon: float | None
     pull: float | None
     rolldown: float | None

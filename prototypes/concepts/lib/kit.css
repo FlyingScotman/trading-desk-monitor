@@ -153,6 +153,8 @@ table.k-tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .k-fxk .go { cursor: pointer; color: var(--fg-3); }
 .k-fxk .go:hover { color: var(--accent); }
 .k-tbl td { padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.k-shown-name { display: inline-block; max-width: min(100%, 18ch); overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.k-fixed .k-shown-name { max-width: 100%; }
 .k-tbl tbody tr.row { cursor: pointer; }
 .k-tbl tbody tr.row:hover td { background: var(--hover); }
 .k-tbl tr.grp td { background: var(--bg-2); font-weight: 600; color: var(--fg); cursor: pointer; }

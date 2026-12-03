@@ -59,7 +59,7 @@ LABELS = {"recon": "Сверка тождества", "unexpl": "Необъяс�
 SEV = {"crit": 0, "warn": 1, "info": 2}
 UNEXPL_GROUPS = {"exact": "остаток точного flash", "simple": "без разложения: нет потоков ядра",
                  "yield": "по доходности", "reported": "по отчёту", "fx": "FX-сделки: прочие эффекты",
-                 "rates": "свопы, CDS и РЕПО: остаток после ставок", "other": "другой метод или не указан"}
+                 "rates": "деривативы ядром: остаток после кэрри, FX и ставок", "other": "другой метод или не указан"}
 """``unexplainedBy`` (TDM#436): what ``other`` (and ``reported``) is, by the calculation method's group, in this order."""
 METHOD_GROUP = {EXACT_V1_METHOD: "exact", EXACT_METHOD: "exact", EXACT_FX_METHOD: "exact", SIMPLE_METHOD: "simple",
                 LEGACY_YIELD_METHOD: "yield", YIELD_METHOD: "yield", REPORTED_METHOD: "reported", FX_METHOD: "fx",
@@ -67,8 +67,9 @@ METHOD_GROUP = {EXACT_V1_METHOD: "exact", EXACT_METHOD: "exact", EXACT_FX_METHOD
                 FX_FUTURE_METHOD: "fx", RATES_CORE_METHOD: "rates"}
 """``pnl.extra.method`` -> group, the codes from their modules (TDM#452): the exact flash's rest (a changed schedule, a
 price and accrued that disagree), the simple PnL of a bond not on core on both dates (all of q x Δdirty,
-``valuation.fallback.simple_pnl``), the yield steps' residual (the yield change in v1), the reports' PV difference, an FX deal's other
-effects, a swap's or REPO's rest after its carry and rates (``desk-rates-core-v1``); any other code (or none) — ``other``. The JS mirror (``pnl-period.js`` ``METHOD_GROUP``) is tested against it."""
+``valuation.fallback.simple_pnl``), the yield steps' residual (the yield change in v1), the reports' PV difference,
+other FX effects, and the residual after carry, FX and rates for core derivatives (``desk-rates-core-v1``).
+Other or missing codes map to ``other``. The JS mirror is ``METHOD_GROUP`` in ``pnl-period.js``."""
 REASON_LABELS = {**OTHER_REASON_TEXT, UNRECORDED: NO_REASON_TEXT}
 """``unexplainedBy.reasons`` (TDM#442): why ``other`` (and ``reported``) is unexplained, by ``other_reason.code``, in
 this order (an unknown code after them, by itself); the method groups are the second cut."""
@@ -109,7 +110,7 @@ def observe(r: dict[str, Any]) -> Obs:
     a = amounts(r.get("pnl"))
     extra = (r.get("pnl") or {}).get("extra") or {}
     return {"date": r["date"], "runId": r["runId"], "ref": f"{r['book']}|{r['positionId']}", "book": r["book"],
-            "positionId": r["positionId"], "name": r.get("name"), "ccy": r.get("ccy"), "a": a,
+            "positionId": r["positionId"], "name": r.get("name"), "isin": r.get("isin"), "ccy": r.get("ccy"), "a": a,
             "ratesLinear": _num(extra.get("rates_linear")), "clean": r.get("clean"), "quality": r.get("quality"),
             "dv01": r.get("dv01"), "pv": r.get("pv"), "quantity": r.get("quantity"), "noPnl": r.get("noPnl"),
             "reason": a["reason"]}
@@ -208,7 +209,8 @@ class Unexplained:
         total = pos_total.value() or 0.0
         main = max(by_group, key=lambda k: abs(by_group[k].value() or 0.0))
         first = rows[0]
-        ident = {"ref": first["ref"], "book": first["book"], "positionId": first["positionId"], "name": first["name"]}
+        ident = {"ref": first["ref"], "book": first["book"], "positionId": first["positionId"],
+                 "name": first["name"], "isin": first.get("isin")}
         for code, (s, k) in by_reason.items():
             r = self.reasons[code]
             r["positions"] += 1
@@ -218,7 +220,7 @@ class Unexplained:
             else:
                 heapq.heappushpop(r["top"], entry)
         reason = max(by_reason, key=lambda k: abs(by_reason[k][0].value() or 0.0)) if by_reason else None
-        item = {"ref": first["ref"], "book": first["book"], "positionId": first["positionId"], "name": first["name"],
+        item = {**ident,
                 "total": total, "other": pos_other.value(), "reported": pos_reported.value(), "rows": n,
                 "group": main, "groupLabel": UNEXPL_GROUPS[main], "methods": [m or None for m in methods],
                 "reason": reason, "reasonLabel": reason_label(reason) if reason else None,
@@ -301,7 +303,7 @@ def finding(sev: str, check: str, o: Obs | None, value: float | None, text: str,
     return {"sev": sev, "check": check, "date": day or (o["date"] if o else None), "dateTo": day_to,
             "ref": o["ref"] if o else None, "book": o["book"] if o else None,
             "positionId": o["positionId"] if o else None, "name": name or (o["name"] if o else None),
-            "value": value, "text": text}
+            "isin": o["isin"] if o else None, "value": value, "text": text}
 
 
 def result(findings: list[dict[str, Any]], checked: int, ok_note: str, no_data: str) -> Check:

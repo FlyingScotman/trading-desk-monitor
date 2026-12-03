@@ -13,6 +13,7 @@ from desk import store
 from desk.api import create_app
 from desk.api.pnl_history import GROSS_KEYS, Sum, amounts, summarize
 from desk.api.runs import PNL_KEYS
+from desk.pnl.reasons import CORE_FX_METHOD, FX_FUTURE_METHOD
 
 
 def components(carry=1000.125, other=200.255, funding=-20.375, **extra):
@@ -126,6 +127,20 @@ def test_original_amounts_and_missing():
     assert a["components"]["other"] is None and a["components"]["reported"] == 200.255
     assert amounts({"carry": 0})["total"] == 0
     assert amounts({"carry": 1, "extra": {"total": 3}})["grossCheck"] is None
+
+
+@pytest.mark.parametrize("method", [CORE_FX_METHOD, FX_FUTURE_METHOD])
+def test_recon_uses_explicit_unsplit_derivative_carry_only(method):
+    q = components(carry=0.0, other=250.0)
+    q.update(carry=None, rolldown=None)
+    q["extra"]["method"] = method
+    a = amounts(q)
+    assert a["grossCheck"] == 0.0 and a["missing"] == []
+    assert a["components"]["carry"] is None and a["components"]["rolldown"] is None
+    assert amounts({**q, "other": None})["grossCheck"] is None
+    assert amounts({**q, "extra": {**q["extra"], "method": "desk-flash-v1"}})["missing"] == ["carry", "rolldown"]
+    del q["rolldown"]
+    assert amounts(q)["grossCheck"] is None
 
 
 def test_compensated_sum_and_position_identity():

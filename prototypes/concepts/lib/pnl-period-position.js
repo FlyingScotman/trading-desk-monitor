@@ -68,7 +68,7 @@
     if (!el) return;
     const groups = P.positionList(prep.positions, cur.ck ? idx().flagged : null);
     el.innerHTML = groups.map(g => '<div class="g">' + esc(g.book) + '</div>' + g.items.map(x => '<button data-ref="' + esc(x.ref) + '" aria-current="' + (x.ref === cur.ref) + '">' +
-      '<span class="nm">' + (x.flag ? '<span class="sevtxt warn" title="есть находки проверок (экран F)">▲ </span>' : '') + esc(x.p.name || x.p.positionId) + '</span>' +
+      '<span class="nm">' + (x.flag ? '<span class="sevtxt warn" title="есть находки проверок (экран F)">▲ </span>' : '') + K.nameCell(x.p, x.p.name || x.p.positionId) + '</span>' +
       '<span class="n">' + (x.total == null ? '<span class="mut3">—</span>' : f.mn(x.total, 1)) + '</span><span class="sub">' + esc(kindLabel(x.p) + ' · ' + (x.p.ccy || '—')) + (x.p.closed ? ' · закрыта' : '') + '</span></button>').join('')).join('') +
       (cur.ckError ? '<p class="hint" style="padding:6px 12px">Проверки не загрузились: ' + esc(cur.ckError) + '</p>' : !cur.ck ? '<p class="hint" style="padding:6px 12px">Загружаю проверки…</p>' : '');
     el.querySelectorAll('[data-ref]').forEach(b => b.onclick = () => cur.ctx.openPosition(b.dataset.ref));
@@ -80,14 +80,14 @@
   function paintHead(resp) {
     const { K, P, prep, period } = cur.ctx, f = K.f, esc = K.esc, el = cur.main.querySelector('#pHead');
     if (!el) return;
-    const sel = prep.positions.find(p => p.ref === cur.ref) || null, p = sel || (resp && resp.position) || null;
+    const sel = prep.positionByRef.get(cur.ref) || null, p = sel || (resp && K.aliasRow(resp.position)) || null;
     if (!p) { el.innerHTML = '<div class="phead"><h2>' + esc(cur.ref.replace('|', ' · ')) + '</h2></div>'; return; }
     const firstRun = (period.runs || [])[0], tags = [];
     if (sel) tags.push(sel.closed ? '<span class="st info" title="нет записи на последнюю дату периода с прогоном">закрыта · последняя запись ' + f.date(sel.lastDate) + '</span>' : '<span class="st ok">открыта</span>');
     if (sel && firstRun && sel.firstDate > firstRun.date) tags.push('<span class="st info">появилась ' + f.date(sel.firstDate) + '</span>');
     const other = P.otherBooks(prep.positions, p);
     if (other.length) tags.push('<span class="st info" title="Тот же инструмент в другой книге; истории не склеиваются">есть в другой книге: ' + esc(other.join(', ')) + '</span>');
-    el.innerHTML = '<div class="phead"><h2>' + esc(p.name || p.positionId) + '</h2><span>инструмент <b>' + esc(p.instrument || '—') + '</b></span><span>книга <b>' + esc(p.book) + '</b></span>' +
+    el.innerHTML = '<div class="phead"><h2>' + K.nameCell(p, p.name || p.positionId) + '</h2><span>инструмент <b>' + esc(p.instrument || '—') + '</b></span><span>книга <b>' + esc(p.book) + '</b></span>' +
       '<span>' + esc(kindLabel(p)) + ' · ' + esc(p.ccy || '—') + '</span><span>кривая ' + esc(prep.curveName(p.curve || '')) + '</span><span>' + (p.rating ? 'рейтинг ' + esc(p.rating) : P.NO_RATING) + '</span>' +
       '<span class="tags">' + tags.join('') + '</span></div>';
   }
@@ -96,7 +96,7 @@
     const { K, P, prep, state } = cur.ctx, f = K.f, esc = K.esc, resp = cur.resp, ui = state.ui;
     paintHead(resp);
     if (!resp.position || !(resp.days || []).length) {
-      const sel = prep.positions.find(p => p.ref === cur.ref);
+      const sel = prep.positionByRef.get(cur.ref);
       return body('<div class="k-panel"><div class="bd k-empty">В выбранном периоде и фильтре у позиции нет записей PnL' + (sel ? '' : ' (её нет в выборке)') + '. История за другие даты сохранена.</div></div>');
     }
     disposeCharts();

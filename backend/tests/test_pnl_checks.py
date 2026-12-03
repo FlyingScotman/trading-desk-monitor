@@ -29,6 +29,9 @@ from desk.api.pnl_checks import (
     observe,
     series,
 )
+from desk.api.runs import PNL_KEYS
+from desk.pnl.reasons import CORE_FX_METHOD
+from desk.publish.summary import pnl_factors
 
 
 @pytest.fixture
@@ -90,6 +93,38 @@ def test_thresholds_and_slices(checks_client):
     for k in ["recon", "unexpl", "stale", "fsign", "lin", "fxrev", "outlier", "life"]:
         assert none[k]["status"] == "no_data" and none[k]["count"] == 0 and none[k]["note"], k
     assert none["norun"]["status"] == "findings"  # the calendar does not depend on the slice
+
+
+def test_stored_unsplit_derivative_reconciles_with_missing_carry(store_url):
+    good, tampered = DAYS[:2]
+
+    def add_derivative(con, run_id, day):
+        if day not in (good, tampered):
+            return
+        pnl = dict.fromkeys(PNL_KEYS, 0.0)
+        pnl.update(carry=None, rolldown=None, fx_gross=500.0, other=250.0 if day == good else 2250.0,
+                   extra={"total": 750.0, "method": CORE_FX_METHOD})
+        assert pnl_factors(pnl)["carry"] is None
+        fact = {"name": "Synthetic forward", "book_id": "DEMO-FX", "instr_type": "FX", "asset_class": "fx", "ccy": "USD"}
+        con.execute("INSERT INTO run_position (run_id, position_id, ord, book_id, quality, fact, pnl)"
+                    " VALUES (%s, 'X1', 99, 'DEMO-FX', 'exact', %s, %s)", (run_id, Jsonb(fact), Jsonb(pnl)))
+
+    ids = seed_period(store_url, more=add_derivative)
+    with TestClient(create_app(store_url)) as client:
+        for day, run_id, status, gap in ((good, ids[0], "ok", 0.0), (tampered, ids[1], "findings", -2000.0)):
+            scope = {"from": day, "to": day, "run_id": run_id, "books": "DEMO-FX"}
+            period = client.get("/api/v1/history/pnl/period", params={**scope, "gran": "day"})
+            assert period.status_code == 200, period.text
+            s = period.json()["summary"]
+            assert s["grossCount"] == 1 and s["grossCheck"] == gap and s["partialRows"] == 0
+            for key in ("carry", "rolldown"):
+                assert s["c"][key] is None and s["m"][key] == 1
+
+            checks = client.get("/api/v1/history/pnl/checks", params=scope)
+            assert checks.status_code == 200, checks.text
+            assert next(c for c in checks.json()["checks"] if c["key"] == "recon")["status"] == status
+            findings = [f for f in checks.json()["findings"] if f["check"] == "recon"]
+            assert [(f["positionId"], f["value"]) for f in findings] == ([] if day == good else [("X1", gap)])
 
 
 def o(day, ref="B|P", **kw):
@@ -307,8 +342,8 @@ def test_unexplained_by_reason(mixed_client):
         assert math.fsum(m["total"] for m in r["methods"]) == pytest.approx(r["total"])
         assert [abs(t["total"]) for t in r["top"]] == sorted((abs(t["total"]) for t in r["top"]), reverse=True)
     assert rs["fallback_price"]["top"] == [{"ref": "DEMO-B|X2", "book": "DEMO-B", "positionId": "X2",
-                                            "name": "Synthetic X2", "total": pytest.approx(rs["fallback_price"]["total"]),
-                                            "rows": len(x2)}]
+                                            "name": "Synthetic X2", "isin": None,
+                                            "total": pytest.approx(rs["fallback_price"]["total"]), "rows": len(x2)}]
     unrec = {m["method"] for m in rs["unrecorded"]["methods"]}
     assert unrec == {"desk-flash-v1", *(m for m, *_ in MIXED.values())}
     top = {t["ref"]: t for t in u["top"]}

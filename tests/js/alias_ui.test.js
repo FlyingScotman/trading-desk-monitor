@@ -47,6 +47,38 @@ function load(opts) {
   return { M: ctx.window.MOCK, K: ctx.window.KIT, D: ctx.window.CONCEPTS_RUN, urls, ready: ctx.window.MOCK.aliasesReady, shortReady: ctx.window.MOCK.shortNamesReady };
 }
 
+t('строки сервера и закрытые позиции: повторное наложение, поиск по двум именам и восстановление исходного', () => {
+  const { K, M } = load({ real: true });
+  const isin = 'XS0000000001';
+  const row = { isin, name: 'Биржевое имя' }, other = { name: 'Без ISIN' };
+  M.pnlClosed = [{ ...row, positionId: 'DEMO-CLOSED', book: M.positions[0].book, ccy: 'USD', mtd: 10 }];
+  K.setAlias(isin, 'Своё <имя>');
+  assert.strictEqual(K.aliasRow(row), row);
+  K.aliasRows([row, other]);
+  assert.deepStrictEqual(row, { isin, exchName: 'Биржевое имя', alias: 'Своё <имя>', name: 'Своё <имя>' });
+  assert.deepStrictEqual(other, { name: 'Без ISIN' });
+  assert.match(K.nameCell(row), /биржевое имя: Биржевое имя.*Своё &lt;имя&gt;/);
+  const [closed] = K.closedList();
+  assert.strictEqual(closed.name, row.alias);
+  for (const q of [isin, row.name, row.exchName]) assert.ok(closed.searchText.includes(q.toLowerCase()));
+  K.setAlias(isin, null);
+  assert.strictEqual(K.aliasRow(row).name, 'Биржевое имя');
+  assert.strictEqual(K.closedList()[0].name, row.name);
+});
+
+t('задержанный ответ справочника не отменяет сброс алиаса в карточке', async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const { K, M, ready } = load({ real: true, fetch: url => url.endsWith('/aliases') ? pending : Promise.resolve({ status: 404 }) });
+  const p = M.positions.find(p => p.isin);
+  K.setAlias(p.isin, 'Новое имя');
+  K.setAlias(p.isin, null);
+  release({ status: 200, json: async () => ({ aliases: [{ isin: p.isin, alias: 'Прежнее имя' }] }) });
+  await ready;
+  assert.strictEqual(p.name, p.exchName);
+  assert.strictEqual(K.aliasOf(p.isin), null);
+});
+
 t('прогон: алиас по ISIN — вместо биржевого имени, поиск по обоим, бумаги без алиаса как были', async () => {
   const at = '2026-10-22T09:00:00+00:00';
   const { M, K, D, urls, ready } = load({ real: true, aliases: { aliases: [{ isin: 'SU26242RMFS0', alias: 'ОФЗ-2029 (26242)', changed_by: 'local', changed_at: at }] } });

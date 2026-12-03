@@ -6,22 +6,28 @@ settings, default), "not configured", the route's shape and the CBR meetings of 
 from __future__ import annotations
 
 import math
-from datetime import date, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 from rub_fixed_income import horizon_portfolio
+from test_deriv_pnl_flows_466 import FIX as DERIV_SNAPS
+from test_deriv_pnl_flows_466 import fx_leg
 from test_funding_run import DATE, SNAPS, _runs, _scan
+from test_swap_pnl_split_804 import KEY_SWAP
 
 from desk import funding_settings, store
 from desk.api import create_app
 from desk.marketdata import static_facts
 from desk.marketdata.bundle import SnapshotDir
 from desk.orchestrator import bond_requests, horizon, prepare, value
+from desk.publish import desk_run
 from desk.rules import funding as F
 from desk.rules.rate_index import FixingTable, HeldRates, KeyRatePath, follows_key_rate
 from desk.scenario import carry, spread_curve
-from desk.valuation import bonds
+from desk.valuation import bonds, derivatives
+from desk.valuation import positions as pv1
 
 OFZ, CORP, KEY, OFZ_PK = "SU26238RMFS4", "RU000A0JXQ44", "RU000A109XR1", "SU29008RMFS8"
 H1M = date(2026, 11, 15)
@@ -194,6 +200,114 @@ def _clean(con, rid, pid):
     return fact["mv"] - fact["extra"]["quantity_bonds"] * fact["accrued"]
 
 
+def _publish_derivative_run(con, tmp_path, *, tamper_pv=False):
+    _scan(con, tmp_path)
+    ctx = prepare(SnapshotDir(DERIV_SNAPS), DATE.isoformat())
+    trades = [
+        fx_leg("FX-SWAP", "near", "buy", 1e6, 12.5e6, "2026-10-19"),
+        fx_leg("FX-SWAP", "far", "sell", 1e6, 12.9e6, "2027-01-19"),
+        fx_leg("FX-SHORT", "single", "sell", 1e6, 12.9e6, "2026-11-02") | {"product_kind": "fx_forward"},
+        *KEY_SWAP,
+    ]
+    positions = [{"position_id": pid, "deal_id": pid, "asset_class": kind, "ccy": ccy}
+                 for pid, kind, ccy in (("FX-SWAP", "fx", "CNY"), ("FX-SHORT", "fx", "CNY"), ("K1", "otc", "RUB"))]
+    con.execute("INSERT INTO inbox_file (sha256, path, name, size_bytes, mtime)"
+                " VALUES (%s, 'test.csv', 'test.csv', 1, now())", ("a" * 64,))
+    meta = {"valid_date": DATE, "source": "synthetic", "priority": None, "report_date": DATE, "report_ts": None,
+            "seq": None, "generated_at": None, "file_mtime": datetime.now(UTC), "file_name": "test.csv",
+            "sha256": "a" * 64, "adapter_fingerprint": "fixture", "unit_hash": "derivatives"}
+    store.store_inbox_set(con, book_id="TEST-DER", rows=positions, **meta)
+    store.store_dataset_set(con, dataset="trade_terms", scope={"book_id": "TEST-DER"},
+                            rows=[dict(t, book_id="TEST-DER") for t in trades], **meta)
+    inputs = store.positions_for(con, DATE)
+    bp = pv1.plan(ctx, inputs, second_order=False)
+    if tamper_pv:
+        fx = bp.direct["FX-SWAP"]
+        fx.valuation = replace(fx.valuation, pv_rub=fx.valuation.pv_rub + 2.0)
+    valued = value(ctx, bp.requests, position_ids=bp.position_ids, second_order=False)
+    rid, status, _ = desk_run.publish(con, ctx, pv1.merge(bp, valued), prev=None, inputs=inputs, second_order=False)
+    assert status == "complete"
+    return rid, ctx, inputs
+
+
+def test_derivative_carry_on_a_stored_run_and_across_key_rate_paths(store_url, tmp_path, monkeypatch):
+    monkeypatch.setenv("DESK_SNAPSHOT_CACHE", str(DERIV_SNAPS))
+    with store.connect(store_url) as con:
+        rid, ctx, inputs = _publish_derivative_run(con, tmp_path)
+        expected = pv1.plan(ctx, inputs, second_order=False, horizon=H1M).direct
+        static_facts.load_cbr(con, ctx.market.snapshot)
+
+    read_inputs = store.positions_for
+    reads = []
+
+    def positions_for(*args, **kwargs):
+        reads.append(kwargs["known_at"])
+        return read_inputs(*args, **kwargs)
+
+    monkeypatch.setattr(carry.store, "positions_for", positions_for)
+    client = TestClient(create_app(store_url))
+    url = f"/api/v1/concepts/carry?run={rid}&horizon=1M&spread=curve"
+    response = client.get(url)
+    assert response.status_code == 200, response.text
+    assert reads == [inputs.known_at]
+    assert client.get(url, headers={"If-None-Match": response.headers["etag"]}).status_code == 304
+    assert len(reads) == 1
+    flat = response.json()
+    stepped = client.get(url + "&ks=steps&steps=100").json()
+    assert flat["keyRatePath"] != stepped["keyRatePath"]
+    assert reads == [inputs.known_at] * 2
+    assert flat["fundingStatus"] == "computed"
+    rows = {r["positionId"]: r for r in flat["positions"]}
+    step_rows = {r["positionId"]: r for r in stepped["positions"]}
+    for pid in ("FX-SWAP", "FX-SHORT", "K1"):
+        row = rows[pid]
+        v = expected[pid].valuation
+        h = v.extra["horizon"]
+        assert row["carryMethod"] == "derivative" and row["code"] is None
+        assert row["carry"] == pytest.approx(h["carry_rub"] + h["rolldown_rub"])
+        assert row["rolldown"] == h["rolldown_rub"] and row["received"] == h["received_rub"]
+        assert row["coupon"] is None and row["pull"] is None
+        assert row["fundingState"] == "not_funded" and row["funding"] == 0.0 and row["net"] == row["carry"]
+        assert row["spreadCurve"] is None and row["spreadRoll"] is None
+        assert row == step_rows[pid]
+
+    expired = rows["FX-SHORT"]
+    assert expired["received"] != 0 and expired["rolldown"] == 0.0
+    assert expired["carry"] == pytest.approx(expired["received"] - expected["FX-SHORT"].valuation.pv_rub)
+    assert rows["FX-SWAP"]["kind"] == rows["FX-SHORT"]["kind"] == "FX"
+    fx = flat["byKind"]["FX"]
+    assert fx["nCovered"] == 2 and fx["coupon"] is None and fx["pull"] is None
+    assert fx["carry"] == pytest.approx(rows["FX-SWAP"]["carry"] + expired["carry"])
+    assert fx["rolldown"] == pytest.approx(rows["FX-SWAP"]["rolldown"] + expired["rolldown"])
+    assert flat["byKind"][rows["K1"]["kind"]]["carry"] == rows["K1"]["carry"]
+    assert rows["T1|26238"]["received"] is None
+    for key in ("carry", "rolldown", "coupon", "pull"):
+        assert flat["totals"][key] == pytest.approx(sum(r[key] for r in rows.values() if r[key] is not None))
+
+
+def test_derivative_carry_refuses_a_mismatched_base_or_missing_horizon(store_url, tmp_path, monkeypatch):
+    with store.connect(store_url) as con:
+        rid, _, _ = _publish_derivative_run(con, tmp_path, tamper_pv=True)
+        monkeypatch.setattr(derivatives, "_horizons", lambda *args, **kwargs: {})
+        out = carry.forward_carry(con, SnapshotDir(DERIV_SNAPS), _run(con, rid), "1M", settings=_fs())
+    rows = {r["positionId"]: r for r in out["positions"]}
+    mismatch, missing = rows["FX-SWAP"], rows["K1"]
+    assert mismatch["code"] == "base_mismatch" and "PV пересчёта" in mismatch["detail"]
+    assert missing["code"] == "no_horizon" and missing["detail"] == "ядро не дало горизонт по сделкам строки"
+    for row in mismatch, missing:
+        assert row["carry"] is None and row["carryMethod"] is None and row["received"] is None
+
+
+def test_covered_derivative_has_zero_position_funding_without_funding_rules():
+    p = carry.PositionCarry("fx", "B", None, "exact", {"ccy": "RUB"}, carry=12.0, method="derivative")
+    funding = carry.ForwardFunding("not_configured", "", {"fx": {"state": "not_configured", "amount": None}})
+    out = carry.assemble({"run_id": 1, "business_date": DATE}, H1M, "flat", [], [p], funding, {}, lambda _: "FX",
+                         [], [])
+    (row,) = out["positions"]
+    assert row["fundingState"] == "not_funded" and row["funding"] == 0.0 and row["net"] == p.carry
+    assert out["totals"]["fundingTotal"] is None
+
+
 def test_forward_funding_flat_and_steps(store_url, ctx, tmp_path):
     """The adapter's rules on the run's positions held to the horizon: a market-value bond at KEY_RATE + 100 bp on its
     clean MV, the HTM lot at its contract rate, the cash of the derivatives book at RUONIA; a step of +100 bp at the
@@ -335,6 +449,11 @@ def test_route_shape_cache_and_errors(store_url, ctx, tmp_path, monkeypatch):
         _scan(con, tmp_path)
         _, rid, _ = _runs(con, ctx)
         static_facts.load_cbr(con, ctx.market.snapshot)
+
+    def unexpected_plan(*args, **kwargs):
+        pytest.fail("the carry of a run without eligible derivatives must skip the position plan")
+
+    monkeypatch.setattr(pv1, "plan", unexpected_plan)
     c = TestClient(create_app(store_url))
     r = c.get(f"/api/v1/concepts/carry?run={rid}&horizon=3M&ks=steps&steps=25,-50")
     assert r.status_code == 200, r.text
@@ -419,7 +538,7 @@ def test_spread_modes_on_a_stored_run(store_url, ctx, tmp_path):
         held = _carry(con, rid)
         curve = carry.forward_carry(con, SnapshotDir(SNAPS), _run(con, rid), "1M", spread="curve", settings=_fs())
     assert held["spread"] == "held" and held["spreadCurves"] == []
-    assert any("кэрри = купон + pull + roll-down + spreadRoll" in n for n in curve["notes"])
+    assert any("Кэрри бумаг = купон + pull + roll-down + spreadRoll" in n for n in curve["notes"])
     assert not any("spreadRoll (roll" in n for n in held["notes"])
     assert all(p["spreadRoll"] is None and p["spreadCurve"] is None for p in held["positions"])
     p = {x["positionId"]: x for x in curve["positions"]}

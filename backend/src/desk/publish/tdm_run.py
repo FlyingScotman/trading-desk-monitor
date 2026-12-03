@@ -878,7 +878,7 @@ def run_content(ctx: EodContext, positions: list[tuple[str, str, Outcome]], prev
     direct = [o.pnl for _, _, o in positions if isinstance(o.pnl, DirectPnl)]
     for method, flag in ((FX_METHOD, "по курсу"), (REPORTED_METHOD, "по отчёту"), (CORE_FX_METHOD, "ядром"),
                          (FX_FUTURE_METHOD, "по вариационной марже"),
-                         (RATES_CORE_METHOD, "ядром: своп/РЕПО/CDS")):
+                         (RATES_CORE_METHOD, "разложено ядром")):
         if xs := [x for x in direct if x.method == method]:
             log.append(("INFO", f"PnL {flag} ({method}) у {len(xs)} поз.: {sum(x.total for x in xs):,.0f} ₽"))
     with_pnl = [o.pnl for _, _, o in positions if o.pnl and not isinstance(o.pnl, DirectPnl)]

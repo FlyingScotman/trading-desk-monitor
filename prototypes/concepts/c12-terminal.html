@@ -298,7 +298,7 @@ body { font-family: var(--mono); font-size: 12.5px; }
           const tot = {}; ev.forEach(e => { const t = tot[e.b.ccy] = tot[e.b.ccy] || { cpn: 0, put: 0, mat: 0 }; t[e.k] += e.amt; });
           bd.innerHTML = '<div class="sum">' + Object.keys(tot).sort((a, b) => M.ccyOrder[a] - M.ccyOrder[b]).map(c => '<span>' + K.ccyTag(c) + ' купоны <b>' + f.mn(tot[c].cpn, 1) + '</b> · оферты <b>' + f.mn(tot[c].put, 0) + '</b> · погашения <b>' + f.mn(tot[c].mat, 0) + '</b> mm ' + c + '</span>').join('') + '</div>' +
             '<table class="k-tbl" data-vk="c12-fx-calendar" data-title="Валютные бонды: календарь"><thead><tr><th>Дата</th><th>Эмитент</th><th>Бумага</th><th>Вал</th><th>Событие</th><th class="n">Сумма, mm</th><th class="n">≈ mm ₽</th><th class="n">Купон</th><th>Рейт.</th><th>У нас</th></tr></thead><tbody>' +
-            ev.map(e => '<tr><td data-date="' + e.d + '">' + f.date(e.d) + '</td><td><b style="color:' + K.issuerColor(e.b.issuer) + '">●</b> ' + esc(e.b.issuerName) + '</td><td>' + esc(e.b.name) + '</td><td>' + K.ccyTag(e.b.ccy) + '</td><td>' + (e.k === 'cpn' ? '<span class="mut">купон</span>' : '<b>' + lbl[e.k] + '</b>') + '</td><td class="n">' + f.mn(e.amt, 1) + '</td><td class="n mut">' + f.mn(e.amt * M.toRepr[e.b.ccy], 0) + '</td><td class="n mut">' + f.pct(e.b.cpn) + '</td><td class="mut">' + esc(e.b.rating) + '</td><td>' + (e.b.held ? '<span class="ok">●</span>' : '') + '</td></tr>').join('') + '</tbody></table>';
+            ev.map(e => '<tr><td data-date="' + e.d + '">' + f.date(e.d) + '</td><td><b style="color:' + K.issuerColor(e.b.issuer) + '">●</b> ' + esc(e.b.issuerName) + '</td><td>' + K.nameCell(e.b) + '</td><td>' + K.ccyTag(e.b.ccy) + '</td><td>' + (e.k === 'cpn' ? '<span class="mut">купон</span>' : '<b>' + lbl[e.k] + '</b>') + '</td><td class="n">' + f.mn(e.amt, 1) + '</td><td class="n mut">' + f.mn(e.amt * M.toRepr[e.b.ccy], 0) + '</td><td class="n mut">' + f.pct(e.b.cpn) + '</td><td class="mut">' + esc(e.b.rating) + '</td><td>' + (e.b.held ? '<span class="ok">●</span>' : '') + '</td></tr>').join('') + '</tbody></table>';
           K.tableToolsAll(bd);
           return 'валютные бонды российских эмитентов · ' + days + ' дней · ' + ev.length + ' событий';
         }
@@ -423,6 +423,13 @@ body { font-family: var(--mono); font-size: 12.5px; }
   K.onFilter(() => { if (busy) return; busy = true; try { panes.forEach(render); } finally { busy = false; } });
   K.on('theme', () => panes.forEach(render));
   K.commands([{ label: 'Терминал: справка по командам', run: () => exec('help') }, { label: 'Терминал: очистить вывод', run: () => exec('clear') }]);
+
+  K.onAlias(() => {
+    for (const p of panes) {
+      const o = parse(p.line);
+      if (o.verb === 'cal' && o.flags.fx) render(p);
+    }
+  });
 
   // закреплённые по умолчанию
   ['cal 7d', 'hud'].forEach(l => addPane(l, { pin: true }));

@@ -318,9 +318,10 @@ def _closed_to_prev(con, run_id: int, prev_id: int, prev: dict[str, list],
         " WHERE run_id = %s AND kind = 'books')"
         " SELECT p.position_id, p.book_id AS book, COALESCE(p.fact->>'ccy', i.ccy) AS ccy,"
         " COALESCE(p.fact->>'name', i.source_instrument_name, p.secid, p.position_id) AS name,"
+        " COALESCE(p.fact->>'isin', i.isin) AS isin,"
         f" {EFFECTIVE_PORTFOLIO_SQL} AS portfolio FROM run_position p JOIN run r USING (run_id)"
         " LEFT JOIN books b ON b.run_id = p.run_id AND b.data->>'book_id' = p.book_id"
-        " LEFT JOIN LATERAL (SELECT x, ccy, source_instrument_name FROM position_input i"
+        " LEFT JOIN LATERAL (SELECT x, ccy, source_instrument_name, isin FROM position_input i"
         " JOIN position_set s USING (set_id) WHERE i.set_id = ANY(r.position_set_ids)"
         f" AND i.position_id = p.position_id AND s.book_id = p.book_id ORDER BY {INPUT_ROW_ORDER_SQL} LIMIT 1) i ON true"
         f" LEFT JOIN LATERAL ({PORTFOLIO_ROW_SQL}) ip ON true"
@@ -328,7 +329,7 @@ def _closed_to_prev(con, run_id: int, prev_id: int, prev: dict[str, list],
         "SELECT 1 FROM run_position c WHERE c.run_id = %s AND c.position_id = p.position_id)", (prev_id, prev_id, gone, run_id))}
     gone = [pid for pid in gone if pid in facts]
     out = [{"positionId": pid, "book": facts[pid]["book"], "ccy": facts[pid]["ccy"], "name": facts[pid]["name"],
-            "portfolio": facts[pid]["portfolio"], "notional": prev[pid][0]} for pid in gone]
+            "isin": facts[pid]["isin"], "portfolio": facts[pid]["portfolio"], "notional": prev[pid][0]} for pid in gone]
     return sorted(out, key=lambda c: -abs(c["notional"]))
 
 
@@ -621,7 +622,8 @@ def universe(con, as_of: date, held: set[str | None]) -> dict[str, Any]:
     return {"marketDate": d.isoformat(), "universeRub": rub, "universeFx": fx,
             "staticDate": st["business_date"].isoformat() if st else None,
             "referenceDate": new["business_date"].isoformat() if new else None,
-            "marketMovers": [{"name": b["name"], "rating": b["rating"], "sector": b["sector"],
+            "marketMovers": [{"id": b["id"], "isin": b["isin"], "name": b["name"], "fullName": b["fullName"],
+                              "rating": b["rating"], "sector": b["sector"],
                               "ytm": b["ytm"] if b.get("yieldSource") else b["ytmMoex"],
                               "chgBp": b["chgBp"], "vol": b["value"],
                               **{k: b[k] for k in ("yieldNote", "yieldSource", "yieldManualOverride") if k in b}}
@@ -636,6 +638,17 @@ def market_calendar(con, as_of: date, held: set[str] | None = None) -> dict[str,
     if st is None:
         return None
     cal = dict(st["data"]["calendar"])
+    # Calendar aggregates are persisted. Attach the ISIN from the same snapshot at read time.
+    named = {key: cal["fields"][key].index("secid") for key in ("rubBig", "fxEvents")}
+    secids = sorted({row[at] for key, at in named.items() for row in cal[key]})
+    if secids:
+        isins = {r["secid"]: r["isin"] for r in con.execute(
+            "SELECT secid, data->>'isin' AS isin FROM md_static_bond WHERE snapshot_id = %s AND secid = ANY(%s)",
+            (st["snapshot_id"], secids))}
+        cal["fields"] = dict(cal["fields"])
+        for key, at in named.items():
+            cal["fields"][key] = [*cal["fields"][key], "isin"]
+            cal[key] = [[*row, isins.get(row[at])] for row in cal[key]]
     cal.update({"snapshotId": st["snapshot_id"], "staticDate": st["business_date"].isoformat(),
                 "held": sorted(h for h in (held or ()) if h)})
     return cal
