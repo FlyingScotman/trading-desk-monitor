@@ -14,7 +14,7 @@ from typing import Any
 
 from psycopg.rows import dict_row
 
-from ..pnl.reasons import REPORTED_METHOD
+from ..pnl.reasons import CORE_FX_METHOD, FX_FUTURE_METHOD, REPORTED_METHOD
 from ..store import DEFAULT_RUNS
 from .runs import PNL_KEYS, run_slice
 from .scope_rule import EFFECTIVE_PORTFOLIO_SQL, INPUT_ROW_ORDER_SQL, PORTFOLIO_ROW_SQL
@@ -23,6 +23,9 @@ KEYS = (*PNL_KEYS, "reported")
 GROSS_KEYS = tuple(k for k in PNL_KEYS if k not in ("funding", "fx_funding"))
 OPTIONAL_COMPONENTS = frozenset({"yield_move"})
 """An absent component is inapplicable on the row and counts as zero for reconciliation."""
+UNSPLIT_CARRY = ("carry", "rolldown")
+OPTIONAL_WITH_UNSPLIT_CARRY = OPTIONAL_COMPONENTS.union(UNSPLIT_CARRY)
+"""An unsplit derivative leaves carry in the residual. Its null split affects factor coverage only."""
 MAX_PERIOD_DAYS = 1096
 
 
@@ -34,18 +37,22 @@ def amounts(pnl: dict[str, Any] | None) -> dict[str, Any]:
     q = pnl or {}
     comp = {k: q.get(k) for k in PNL_KEYS}
     extra = q.get("extra") or {}
-    if extra.get("method") == REPORTED_METHOD:
+    method = extra.get("method")
+    if method == REPORTED_METHOD:
         comp["reported"], comp["other"] = comp["other"], None
     else:
         comp["reported"] = None
     known = [q[k] for k in PNL_KEYS if q.get(k) is not None]
     gross = extra.get("total")
+    optional = OPTIONAL_COMPONENTS
+    if method in (CORE_FX_METHOD, FX_FUTURE_METHOD) and all(k in q and q[k] is None for k in UNSPLIT_CARRY):
+        optional = OPTIONAL_WITH_UNSPLIT_CARRY
     gap = (gross - math.fsum(q.get(k) or 0.0 for k in GROSS_KEYS)
-           if gross is not None and all(q.get(k) is not None or k in OPTIONAL_COMPONENTS for k in GROSS_KEYS)
+           if gross is not None and all(q.get(k) is not None or k in optional for k in GROSS_KEYS)
            else None)
     return {"components": comp, "total": math.fsum(known) if known else None,
-            "missing": [k for k in PNL_KEYS if q.get(k) is None and k not in OPTIONAL_COMPONENTS],
-            "method": extra.get("method"), "note": extra.get("note"), "gross": gross,
+            "missing": [k for k in PNL_KEYS if q.get(k) is None and k not in optional],
+            "method": method, "note": extra.get("note"), "gross": gross,
             "grossCheck": gap, "prevDate": extra.get("prev_date"),
             "reason": r if isinstance(r := extra.get("other_reason"), dict) else None}
 

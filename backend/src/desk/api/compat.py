@@ -369,7 +369,7 @@ def assemble(con, run: dict[str, Any], days: Memo | None = None) -> dict[str, An
             "gamma": gamma, **gamma_summary(gamma, p.get("mv_rub"), p.get("convexity"), cs01),
             "entity": books.get(p["book_id"], {}).get("entity", "—"), "portfolio": portfolio_of(port_rows, book_types, p["book_id"], pid, p),
             "pnl": {
-                "carry": comp["carry"], "rolldown": comp["rolldown"], "rates": comp["rates"],
+                "carry": q.get("carry"), "rolldown": q.get("rolldown"), "rates": comp["rates"],
                 "spread": comp["spread"], "yieldMove": q.get("yield_move"),
                 "fx": fxn, "fxPartial": fx_partial(q), "funding": q.get("funding"),
                 "convexity": comp["convexity"], "newTrades": comp["new_trades"], "other": comp["other"] - reported,
