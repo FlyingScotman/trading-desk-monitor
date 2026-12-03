@@ -342,8 +342,8 @@ def test_unexplained_by_reason(mixed_client):
         assert math.fsum(m["total"] for m in r["methods"]) == pytest.approx(r["total"])
         assert [abs(t["total"]) for t in r["top"]] == sorted((abs(t["total"]) for t in r["top"]), reverse=True)
     assert rs["fallback_price"]["top"] == [{"ref": "DEMO-B|X2", "book": "DEMO-B", "positionId": "X2",
-                                            "name": "Synthetic X2", "total": pytest.approx(rs["fallback_price"]["total"]),
-                                            "rows": len(x2)}]
+                                            "name": "Synthetic X2", "isin": None,
+                                            "total": pytest.approx(rs["fallback_price"]["total"]), "rows": len(x2)}]
     unrec = {m["method"] for m in rs["unrecorded"]["methods"]}
     assert unrec == {"desk-flash-v1", *(m for m, *_ in MIXED.values())}
     top = {t["ref"]: t for t in u["top"]}

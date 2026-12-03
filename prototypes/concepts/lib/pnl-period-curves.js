@@ -119,7 +119,7 @@
     const rows = P.curvePositions(prep);
     if (!rows.length) { el.innerHTML = '<div class="k-empty">нет данных: у позиций выборки нет ставок</div>'; return; }
     el.innerHTML = '<table class="k-tbl" data-vk="c19-period-curve-positions" data-title="Позиции по кривым, ' + UNIT + '"><thead><tr><th class="stick">Позиция</th><th>Книга</th><th>Кривая</th><th class="n">Ставки, точно</th><th class="n">Доля кривой, %</th></tr></thead><tbody>' +
-      rows.map(r => '<tr><td class="stick"><button class="link" data-ref="' + esc(r.ref) + '" title="Открыть позицию (E)">' + esc(r.p.name || r.p.positionId) + '</button>' + (r.p.closed ? ' <span class="mut3">закрыта</span>' : '') + '</td><td>' + esc(r.p.book) + '</td><td class="mut">' + esc(prep.curveName(r.curve)) + '</td>' +
+      rows.map(r => '<tr><td class="stick"><button class="link" data-ref="' + esc(r.ref) + '" title="Открыть позицию (E)">' + K.nameCell(r.p, r.p.name || r.p.positionId) + '</button>' + (r.p.closed ? ' <span class="mut3">закрыта</span>' : '') + '</td><td>' + esc(r.p.book) + '</td><td class="mut">' + esc(prep.curveName(r.curve)) + '</td>' +
         '<td class="n">' + f.mn(r.rates, 2) + '</td><td class="n">' + (r.share == null ? NA() : f.n(r.share, 1)) + '</td></tr>').join('') + '</tbody></table>' +
       '<p class="hint" style="padding:0 12px">Разбивки позиции по срокам и её линейной оценки в ответе сервера нет (только суммы по кривым) — по срокам см. таблицы выше. Позиция со ставками без кривой дисконтирования — «' + esc(P.NO_CURVE) + '».</p>';
     el.querySelectorAll('[data-ref]').forEach(b => b.onclick = () => ctx.openPosition(b.dataset.ref));
@@ -130,7 +130,7 @@
     const { K, P } = ctx, f = K.f, esc = K.esc, rows = P.factorPositions(ctx.prep);
     if (!rows.length) { el.innerHTML = '<div class="k-empty">нет данных: у позиций выборки нет ставок</div>'; return; }
     el.innerHTML = '<table class="k-tbl" data-vk="c19-period-factor-positions" data-title="Позиции по факторам, ' + UNIT + '"><thead><tr><th class="stick">Позиция</th><th>Книга</th><th>Фактор</th><th class="n">Ставки, точно</th><th class="n">Доля фактора, %</th></tr></thead><tbody>' +
-      rows.map(r => '<tr><td class="stick"><button class="link" data-ref="' + esc(r.ref) + '" title="Открыть позицию (E)">' + esc(r.p.name || r.p.positionId) + '</button>' + (r.p.closed ? ' <span class="mut3">закрыта</span>' : '') + '</td><td>' + esc(r.p.book) + '</td><td class="mut" title="' + esc(P.FACTOR_TIPS[r.factor] || '') + '">' + esc(r.name) + '</td>' +
+      rows.map(r => '<tr><td class="stick"><button class="link" data-ref="' + esc(r.ref) + '" title="Открыть позицию (E)">' + K.nameCell(r.p, r.p.name || r.p.positionId) + '</button>' + (r.p.closed ? ' <span class="mut3">закрыта</span>' : '') + '</td><td>' + esc(r.p.book) + '</td><td class="mut" title="' + esc(P.FACTOR_TIPS[r.factor] || '') + '">' + esc(r.name) + '</td>' +
         '<td class="n">' + f.mn(r.rates, 2) + '</td><td class="n">' + (r.share == null ? NA() : f.n(r.share, 1)) + '</td></tr>').join('') + '</tbody></table>' +
       '<p class="hint" style="padding:0 12px">ОФЗ в модели RUONIA + базис — двумя строками: RUONIA-часть (линейный член RUONIA) и базис (остальное, с нелинейностью). Позиции на датах без RUONIA — «' + esc(P.FACTOR_NAMES.kbd) + '».</p>';
     el.querySelectorAll('[data-ref]').forEach(b => b.onclick = () => ctx.openPosition(b.dataset.ref));

@@ -6,6 +6,9 @@ The alias is not part of a run's frozen rows: ``GET /api/v1/runs/{id}/positions`
 name. An empty alias clears it; every change is an append-only revision with who and when
 (``GET /api/v1/instruments/aliases/{isin}/history``).
 
+Other named security rows carry the original name and ISIN. Pages overlay the alias from their shared map.
+The server uses aliases for Flash PnL email and the PnL history text filter, keeping cached run bodies independent.
+
 Who may change it (``desk.api.auth.alias_guard``): with sign-in off, loopback clients only, recorded as
 ``changed_by = 'local'``; with it on, the trader or admin role from any computer (the viewer role reads only),
 recorded with the user's name. Every change is also in the audit log (``alias``). The short name, a second name of

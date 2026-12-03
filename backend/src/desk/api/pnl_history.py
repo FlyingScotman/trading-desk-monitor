@@ -197,11 +197,12 @@ DIMENSIONS = f"""SELECT p.run_id AS "runId", r.business_date AS date, p.position
  p.book_id AS book, b.data->>'name' AS "bookName", COALESCE(b.data->>'entity', '—') AS entity,
  COALESCE(b.data->>'desk', '—') AS desk,
  {EFFECTIVE_PORTFOLIO_SQL} AS portfolio, COALESCE(p.fact->>'name', i.source_instrument_name, p.secid, p.position_id) AS name,
+ COALESCE(p.fact->>'isin', i.isin) AS isin,
  COALESCE(p.fact->>'instrument_id', p.secid) AS instrument, COALESCE(p.fact->>'ccy', i.ccy) AS ccy,
  p.fact->>'asset_class' AS "assetClass", p.fact->>'issuer' AS issuer, p.no_pnl AS "noPnl"
  FROM run_position p JOIN run r USING (run_id)
  LEFT JOIN books b ON b.run_id = p.run_id AND b.data->>'book_id' = p.book_id
- LEFT JOIN LATERAL (SELECT x, ccy, source_instrument_name FROM position_input i
+ LEFT JOIN LATERAL (SELECT x, ccy, source_instrument_name, isin FROM position_input i
  JOIN position_set s USING (set_id) WHERE i.set_id = ANY(r.position_set_ids)
  AND i.position_id = p.position_id AND s.book_id = p.book_id ORDER BY {INPUT_ROW_ORDER_SQL} LIMIT 1) i ON true
  LEFT JOIN LATERAL ({PORTFOLIO_ROW_SQL}) ip ON true
@@ -210,6 +211,8 @@ DIMENSIONS = f"""SELECT p.run_id AS "runId", r.business_date AS date, p.position
 
 BOOKS_SQL = ("WITH books AS MATERIALIZED (SELECT run_id, jsonb_array_elements(data) AS data FROM run_reference"
              " WHERE run_id = ANY(%(ids)s) AND kind = 'books')")
+NAMES_JOIN = (" LEFT JOIN instrument_alias a ON a.isin = d.isin"
+              " LEFT JOIN instrument_short_name sn ON sn.isin = d.isin")
 
 
 def period_runs(con, anchor: dict[str, Any], start: date, end: date) -> dict[str, Any]:
@@ -256,15 +259,15 @@ def rows_query(filters: dict[str, Any], position: tuple[str, str] | None, column
         where.append("NOT (COALESCE(d.portfolio, '—') = ANY(%(portsOff)s))")
         args["portsOff"] = filters["portsOff"]
     if filters.get("q"):
-        where.append("strpos(lower(concat_ws(' ', d.name, d.instrument, d.\"positionId\", d.book, d.issuer)),"
-                     " lower(%(q)s)) > 0")
+        where.append("strpos(lower(concat_ws(' ', a.alias, sn.short_name, d.name, d.isin, d.instrument,"
+                     " d.\"positionId\", d.book, d.issuer)), lower(%(q)s)) > 0")
         args["q"] = filters["q"].strip()
     if position:
         where.extend(['d.book = %(position_book)s', 'd."positionId" = %(position_id)s'])
         args.update(position_book=position[0], position_id=position[1])
     projected = DIMENSIONS.replace('p.no_pnl AS "noPnl"', 'p.no_pnl AS "noPnl", ' + columns)
     sql = BOOKS_SQL + ", dimensions AS (" + projected + ") SELECT d.* FROM dimensions d" \
-        + (" WHERE " + " AND ".join(where) if where else "")
+        + (NAMES_JOIN if "q" in args else "") + (" WHERE " + " AND ".join(where) if where else "")
     return sql, args
 
 

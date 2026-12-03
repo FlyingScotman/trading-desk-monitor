@@ -45,7 +45,10 @@
   const load = H.loader((q, signal) => fetchJson('/api/v1/history/pnl/period', q, signal), result => {
     if (result.loading) { data = prep = null; disposeScreen(); $('main').innerHTML = ''; hideExtras(); status('Загружаю выбранный период и фильтры…'); return; }
     if (result.error) { status(result.error.message); return; }
-    data = result.data; prep = P.prepare(data); cellCache.clear();
+    data = result.data;
+    K.aliasRows(data.positions);
+    K.aliasRows(data.separateAnchor?.positions);
+    prep = P.prepare(data); cellCache.clear();
     if (data.catalogue) { catalogue = data.catalogue; cataloguePeriod = data.from + '/' + data.to; K.setFilterScope(H.scope(catalogue)); fillOptions(); }
     status(''); renderScreen();
   });
@@ -93,7 +96,13 @@
     searchTimer = setTimeout(refresh, 350);
   };
   $('reset').onclick = () => { st.assetClass = st.issuer = st.q = ''; $('search').value = ''; fillOptions(); K.setFilter({ entity: null, desk: null, books: null, ccy: null, portsOff: null }); };
-  K.onFilter(() => { $('ccy').value = K.filter.ccy || ''; refresh(); });
+  K.onFilter(e => { if (!e?.names) { $('ccy').value = K.filter.ccy || ''; refresh(); } });
+  K.onAlias(() => {
+    if (!prep) return;
+    K.aliasRows(prep.positions);
+    K.aliasRows(data.separateAnchor?.positions);
+    renderScreen();
+  });
   K.on('theme', () => { if (prep) renderScreen(); });
 
   // ---------- tabs and screens ----------
@@ -290,7 +299,7 @@
     const C = P.contrib(scope, def), max = Math.max(1, ...C.list.map(x => Math.abs(x.v))), cover = def.cover ? def.cover(P.sumAggs(scope) || prep.summary) : '';
     $('contribTitle').innerHTML = 'Кто дал: ' + esc(def.l) + (g ? ' · ' + esc(g.l) : '') + ' · ' + (C.total == null ? '—' : mn(C.total)) + ' млн';
     const meth = p => (p.methods && p.methods.length ? '<span class="mut3 meth">' + esc(p.methods.join(', ')) + '</span>' : '');
-    const row = x => '<button class="link nm" data-ref="' + esc(x.ref) + '" title="Открыть позицию (E)">' + esc(x.p.name || x.p.positionId) + ' <span class="mut3">' + esc(x.p.book) + '</span></button>' +
+    const row = x => '<button class="link nm" data-ref="' + esc(x.ref) + '" title="Открыть позицию (E)">' + K.nameCell(x.p, x.p.name || x.p.positionId) + ' <span class="mut3">' + esc(x.p.book) + '</span></button>' +
       '<span class="n">' + mn2(x.v) + '</span><span class="bars' + (x.v < 0 ? ' l' : '') + '"><span class="bar" style="width:' + Math.max(2, Math.abs(x.v) / max * 90) + 'px;background:' + K.css(x.v < 0 ? '--neg' : '--pos') + '"></span></span>' + meth(x.p);
     const line = (t, sum) => '<span class="mut more">' + t + (sum != null ? ' · Σ ' + mn2(sum) + ' млн' : '') + '</span>';
     $('contrib').innerHTML = '<div class="contrib">' + (C.list.length ? '<h4>По модулю вклада за период</h4>' + C.list.map(row).join('') : '<span class="mut more">Нет вкладов больше ' + f.n(P.MIN_CONTRIB / 1e3) + ' тыс. RUB.</span>') +
@@ -422,7 +431,7 @@
       groups.forEach(g => {
         const open = !st.collapsed.has(g.key);
         body += '<tr class="grp"><td class="stick"><button class="tw" data-g="' + esc(g.key) + '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + '</button>' + esc(g.l) + ' <span class="mut3">' + g.n + '</span></td>' + noPrice + g.v.map((v, j) => cell(v, j, 'g|' + g.key)).join('') + '</tr>';
-        if (open) g.kids.forEach(k => { body += '<tr><td class="stick kid"><button class="link" data-ref="' + esc(k.ref) + '">' + esc(k.p.name || k.p.positionId) + '</button> <span class="mut3">' + esc(k.p.book) + (k.p.closed ? ' · закрыта' : '') + '</span></td>' + price(k.p) + k.v.map((v, j) => cell(v, j, 'p|' + k.ref)).join('') + '</tr>'; });
+        if (open) g.kids.forEach(k => { body += '<tr><td class="stick kid"><button class="link" data-ref="' + esc(k.ref) + '">' + K.nameCell(k.p, k.p.name || k.p.positionId) + '</button> <span class="mut3">' + esc(k.p.book) + (k.p.closed ? ' · закрыта' : '') + '</span></td>' + price(k.p) + k.v.map((v, j) => cell(v, j, 'p|' + k.ref)).join('') + '</tr>'; });
       });
       const tot = defs.map(d => (d.k === 'total' ? prep.summary.total : d.v(prep.summary)));
       $('mt').innerHTML = '<table class="k-tbl" data-vk="c19-period-matrix" data-title="Матрица PnL за период, ' + UNIT + '"><thead>' + head + '</thead><tbody>' + body + '</tbody><tfoot><tr><td class="stick">Итого</td>' + noPrice + tot.map(v => tdv(v)).join('') + '</tr></tfoot></table>';
@@ -444,7 +453,7 @@
     if (g) {
       const kids = g.positions.map(x => ({ p: x, v: def.k === 'total' ? x.total : def.v(x) })).filter(x => x.v != null).sort((a, b) => Math.abs(b.v) - Math.abs(a.v)).slice(0, 8);
       $('cellBox').innerHTML = '<div class="k-kpis">' + tile + '</div><h4 class="hint" style="margin:8px 0 4px">Крупнейшие позиции группы</h4><table class="k-tbl"><tbody>' +
-        kids.map(x => '<tr><td><button class="link" data-ref="' + esc(x.p.ref) + '">' + esc(posName(x.p)) + '</button></td>' + tdv(x.v) + '</tr>').join('') + '</tbody></table>' +
+        kids.map(x => '<tr><td><button class="link" data-ref="' + esc(x.p.ref) + '">' + K.nameCell(x.p, x.p.name || x.p.positionId) + ' · ' + esc(x.p.book) + '</button></td>' + tdv(x.v) + '</tr>').join('') + '</tbody></table>' +
         '<p class="hint">Дни — в ячейке позиции (сервер отдаёт дни одной позиции).</p>';
       $('cellBox').querySelectorAll('[data-ref]').forEach(b => b.onclick = () => openPosition(b.dataset.ref));
       return;
@@ -531,7 +540,7 @@
     const cellOf = (r, [k, , dp]) => (PCT.has(k) ? '<td class="n">' + (r[k] == null ? NA(r.p && P.isDeal(r.p) ? 'для сделок (PV ≈ 0) ставки в % не считаются' : k === 'fr' ? 'нет ставки фондирования от сервера — не оцениваем' : 'нет данных') : f.n(r[k], dp)) + '</td>'
       : k === 'pv' ? '<td class="n">' + (r.pv == null ? NA() : f.mn(r.pv, 0)) + '</td>' : tdv(r[k], k === 'coupon' || k === 'pull' ? 'нет разбивки кэрри у записей позиции' : 'нет данных'));
     const head = '<tr><th class="stick">Позиция</th><th>Книга</th><th>Тип</th>' + CCOLS.map(c => '<th class="n sortable' + (c[0] === sc ? ' sorted' : '') + '" data-c="' + c[0] + '">' + c[1] + (c[0] === sc ? ' ↓' : '') + '</th>').join('') + '</tr>';
-    const L = labels(), line = r => '<tr class="' + (r.net != null && r.net < 0 ? 'warnrow' : '') + '"><td class="stick"><button class="link" data-ref="' + esc(r.ref) + '">' + esc(r.p.name || r.p.positionId) + '</button>' + (r.p.closed ? ' <span class="mut3">закрыта</span>' : '') + '</td><td>' + esc(r.p.book) + '</td><td class="mut">' + esc(L.kind(r.p)) + '</td>' + CCOLS.map(c => cellOf(r, c)).join('') + '</tr>';
+    const L = labels(), line = r => '<tr class="' + (r.net != null && r.net < 0 ? 'warnrow' : '') + '"><td class="stick"><button class="link" data-ref="' + esc(r.ref) + '">' + K.nameCell(r.p, r.p.name || r.p.positionId) + '</button>' + (r.p.closed ? ' <span class="mut3">закрыта</span>' : '') + '</td><td>' + esc(r.p.book) + '</td><td class="mut">' + esc(L.kind(r.p)) + '</td>' + CCOLS.map(c => cellOf(r, c)).join('') + '</tr>';
     const sums = (cls, name, list) => { const t = P.carryTotal(list); return '<tr class="' + cls + '"><td class="stick">' + esc(name) + '</td><td></td><td></td>' + CCOLS.map(c => (PCT.has(c[0]) ? '<td></td>' : cellOf(t, c))).join('') + '</tr>'; };
     let body = '';
     if (st.cgroup === 'none') body = rows.map(line).join('');

@@ -737,7 +737,8 @@
 
   // ---------- имена бумаг: алиасы по ISIN в памяти (R33; на прогоне — таблица instrument_alias сервера) ----------
   const now = () => new Date().toISOString();
-  const aliasRevs = { 'RU000A105RL4': [{ rev_id: 1, alias: 'Россия-2043 USD (евробонд)', changed_by: 'demo', changed_at: AS_OF + 'T09:00:00Z' }] };
+  const aliasRevs = window.CONCEPTS_SOURCE === 'empty' ? {} :
+    { 'RU000A105RL4': [{ rev_id: 1, alias: 'Россия-2043 USD (евробонд)', changed_by: 'demo', changed_at: AS_OF + 'T09:00:00Z' }] };
   M.aliases = {};
   const applyAlias = (isin, alias) => {
     const last = (aliasRevs[isin] || [])[0];

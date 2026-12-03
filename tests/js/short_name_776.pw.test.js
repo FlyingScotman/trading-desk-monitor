@@ -83,16 +83,16 @@ test('short names (TDM#776)', { skip: pw ? false : 'нет Playwright' }, async 
         assert.ok(h.indexOf('Имя') === h.indexOf('Бумага') + 1 && h.indexOf('Бумага') >= 0 && !h.includes('Кор. имя'), h.join(' | '));
         const [a, b] = await firstTwo(pg);
         await rowShown(pg, a.id, new RegExp(a.exch));
-        assert.deepStrictEqual(await cellOf(pg, a.id, 'Имя'), { text: a.exch, title: 'полное название: ' + a.name });
+        assert.deepStrictEqual(await cellOf(pg, a.id, 'Имя'), { text: a.exch, title: a.exch + '\nполное название: ' + a.name });
         release({ [b.isin]: 'МОЁ-Б' });  // свои имена приходят позже страницы: ячейка меняется на месте
         await rowShown(pg, b.id, /МОЁ-Б/);
-        assert.deepStrictEqual(await cellOf(pg, b.id, 'Имя'), { text: 'МОЁ-Б', title: 'полное название: ' + b.name + '\nбиржевое короткое имя: ' + b.exch });
-        assert.deepStrictEqual(await cellOf(pg, a.id, 'Имя'), { text: a.exch, title: 'полное название: ' + a.name });
-        // бумага без короткого имени: в «Имя» — название, подсказки нет
+        assert.deepStrictEqual(await cellOf(pg, b.id, 'Имя'), { text: 'МОЁ-Б', title: 'МОЁ-Б\nполное название: ' + b.name + '\nбиржевое короткое имя: ' + b.exch });
+        assert.deepStrictEqual(await cellOf(pg, a.id, 'Имя'), { text: a.exch, title: a.exch + '\nполное название: ' + a.name });
+        // бумага без короткого имени: полное название в ячейке и подсказке
         const none = await pg.evaluate(() => { const p = MOCK.positions.find(x => x.isin && !x.shortName); return p ? { id: p.id, name: p.name } : null; });
         assert.ok(none, 'есть бумага без короткого имени');
         await rowShown(pg, none.id, new RegExp(none.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-        assert.deepStrictEqual(await cellOf(pg, none.id, 'Имя'), { text: none.name, title: null });
+        assert.deepStrictEqual(await cellOf(pg, none.id, 'Имя'), { text: none.name, title: none.name });
         assert.deepStrictEqual(errors, []);
       } finally { await ctx.close(); }
     });
@@ -155,12 +155,12 @@ test('short names (TDM#776)', { skip: pw ? false : 'нет Playwright' }, async 
         await rowShown(pg, a.id, /Новое имя/);
         assert.deepStrictEqual(await cellOf(pg, a.id), { text: 'Новое имя', title: 'биржевое короткое имя: ' + a.exch });
         // «Имя» (TDM#802) — в той же таблице («Статика»), следует за тем же именем на месте
-        assert.deepStrictEqual(await cellOf(pg, a.id, 'Имя'), { text: 'Новое имя', title: 'полное название: ' + a.name + '\nбиржевое короткое имя: ' + a.exch });
+        assert.deepStrictEqual(await cellOf(pg, a.id, 'Имя'), { text: 'Новое имя', title: 'Новое имя\nполное название: ' + a.name + '\nбиржевое короткое имя: ' + a.exch });
         await pg.evaluate(() => { document.querySelector('.k-drawer .k-shortrow [data-al=edit]').click(); document.querySelector('.k-drawer .k-shortrow [data-al=clear]').click(); });
         await pg.waitForFunction(([id, ex]) => MOCK.pos[id].shortName === ex, [a.id, a.exch]);
         assert.deepStrictEqual(puts[1], { isin: a.isin, short_name: null });
         await rowShown(pg, a.id, new RegExp(a.exch));
-        assert.deepStrictEqual(await cellOf(pg, a.id, 'Имя'), { text: a.exch, title: 'полное название: ' + a.name }, 'сброшено: снова биржевое короткое, «Имя» тоже');
+        assert.deepStrictEqual(await cellOf(pg, a.id, 'Имя'), { text: a.exch, title: a.exch + '\nполное название: ' + a.name }, 'сброшено: снова биржевое короткое, «Имя» тоже');
         assert.deepStrictEqual(errors, []);
       } finally { await ctx.close(); }
     });
@@ -215,7 +215,7 @@ test('short names (TDM#776)', { skip: pw ? false : 'нет Playwright' }, async 
         assert.ok(h.indexOf('Имя') === h.indexOf('Бумага') + 1 && h.indexOf('Бумага') >= 0 && !h.includes('Кор. имя'), h.join(' | '));
         const [a] = await firstTwo(pg);
         await rowShown(pg, a.id, new RegExp(a.exch));
-        assert.deepStrictEqual(await cellOf(pg, a.id, 'Имя'), { text: a.exch, title: 'полное название: ' + a.name });
+        assert.deepStrictEqual(await cellOf(pg, a.id, 'Имя'), { text: a.exch, title: a.exch + '\nполное название: ' + a.name });
         assert.deepStrictEqual(errors, []);
       } finally { await ctx.close(); }
     });

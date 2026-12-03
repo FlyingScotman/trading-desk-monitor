@@ -43,7 +43,7 @@ BLOCKS_SQL = """
     WHERE kind = 'ocp' AND run_id = ANY(%s)
 """
 POSITIONS_SQL = """
-    SELECT run_id, position_id, book_id, secid, quantity, fact->'name' AS name, fact->'ccy' AS ccy,
+    SELECT run_id, position_id, book_id, secid, quantity, fact->'name' AS name, fact->'isin' AS isin, fact->'ccy' AS ccy,
            fact->'price' AS price, fact->'mv' AS mv, fact->'maturity' AS maturity, fact->'instr_type' AS instr_type,
            jsonb_build_object('core', fact->'extra'->'core', 'reported', fact->'extra'->'reported') AS extra
     FROM run_position WHERE run_id = ANY(%s) AND position_id = ANY(%s)
@@ -267,7 +267,8 @@ def _stock(change: Change, factor: str, a: list[Row], b: list[Row], fields: tupl
         amount = y.get("amount", 0) - x.get("amount", 0)
         if amount:
             change.add(factor, amount, _detail(item) | {"before": x.get("amount"), "after": y.get("amount"),
-                                                        "name": p.get("name"), "secid": p.get("secid"), "runId": run})
+                                                        "name": p.get("name"), "isin": p.get("isin"),
+                                                        "secid": p.get("secid"), "runId": run})
 
 
 def _trade_detail(t: Row) -> Row:
@@ -326,7 +327,8 @@ def _bonds(change: Change, a: list[Row], b: list[Row], step: Step, ccy: str, bas
         if derived and (v2 is None or y.get("amount", 0) != v2) and has2:
             price = quantity = None
         p = p2 or p1
-        detail = _detail(y or x) | {"kind": "bond", "name": p.get("name"), "secid": p.get("secid"), "ccy": ccy,
+        detail = _detail(y or x) | {"kind": "bond", "name": p.get("name"), "isin": p.get("isin"),
+                                  "secid": p.get("secid"), "ccy": ccy,
                                     "q1": q_from, "q2": q_to, "price1": p1.get("price"), "price2": p2.get("price"),
                                     "mv1": v1 if has1 else 0, "mv2": v2 if has2 else 0, "paid": paid,
                                     "priceEffect": price, "quantityEffect": quantity,
@@ -373,7 +375,7 @@ def _derivatives(change: Change, a: SavedLine, b: SavedLine, step: Step, mode: s
         detail = _detail(item) | {"pv1": x.get("amount"), "pv2": y.get("amount"),
                                   "basis1": x.get("basis") or (x.get("kind") if not pid else None),
                                   "basis2": y.get("basis") or (y.get("kind") if not pid else None),
-                                  "name": p.get("name"), "secid": p.get("secid"),
+                                  "name": p.get("name"), "isin": p.get("isin"), "secid": p.get("secid"),
                                   "runId": step.right.run if y else step.left.run}
         change_amount = y.get("amount", 0) - x.get("amount", 0)
         factor, status = "reval_derivatives", "revalued"

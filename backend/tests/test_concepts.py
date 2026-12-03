@@ -176,7 +176,8 @@ def test_previous_notional_new_and_closed_775(desk, store_url):
         assert again["P3"]["newToPrev"] is True and "prevNoFact" not in again["P3"] and "prevNotional" not in again["P3"]
         assert again["P1"]["prevNotional"] == pytest.approx(p["P1"]["prevNotional"])
         # P2 is not in this run any more: closed since the previous close, with what the previous run knew of it
-        was = con.execute("SELECT book_id, fact->>'ccy' AS ccy FROM run_position WHERE run_id = %s AND position_id = 'P2'",
+        was = con.execute("SELECT book_id, fact->>'ccy' AS ccy, fact->>'isin' AS isin"
+                          " FROM run_position WHERE run_id = %s AND position_id = 'P2'",
                           (prev_id,)).fetchone()
         con.execute("DELETE FROM run_position WHERE run_id = %s AND position_id = 'P2'", (run["run_id"],))
         con.execute("UPDATE run_summary SET data = data #- '{pos,P2}' WHERE run_id = %s", (run["run_id"],))
@@ -186,6 +187,7 @@ def test_previous_notional_new_and_closed_775(desk, store_url):
     c = gone["prevRun"]["closed"][0]
     assert c["notional"] == pytest.approx(p["P2"]["prevNotional"]) and c["book"] == was["book_id"] and c["ccy"] == was["ccy"]
     assert c["name"]  # the name falls back to the instrument id
+    assert c["isin"] == was["isin"] and c["isin"]
     assert c["portfolio"] is None  # the report's rule: a book that is not held to maturity has no portfolio of its own
     with store.connect(store_url) as con:
         con.row_factory = dict_row

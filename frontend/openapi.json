@@ -7406,6 +7406,18 @@
             "title": "Name",
             "description": "position, liability: the run's name of the instrument"
           },
+          "isin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Isin",
+            "description": "position, liability: the security's ISIN for display alias lookup"
+          },
           "instr_type": {
             "anyOf": [
               {

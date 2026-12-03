@@ -7,6 +7,7 @@ from typing import Any
 
 from .. import __version__
 from ..api import concepts, pnl_mtd, pnl_period
+from ..api.alias_routes import aliases_by_isin
 from ..api.pnl_checks import QUALITY_TEXT
 from ..api.pnl_history import Sum, rows_query
 from ..api.runs import resolve_run, risk_notes, run_slice
@@ -158,6 +159,7 @@ def _top(con, run: Row, previous: Row | None, rows: list[Row], cfg: Row) -> Row:
     eligible.sort(key=lambda r: (-abs(r["factors"]["total"]), r["book"], r["positionId"]))
     leaders = [r for r in eligible if r["factors"]["total"] > 0][:n]
     losers = [r for r in eligible if r["factors"]["total"] < 0][:n]
+    names = aliases_by_isin(con, [r.get("isin") for r in leaders + losers])
     out["eligible"] = len(eligible)
     cur, prev = {}, {}
     if previous is not None and previous["business_date"] == run["prev_date"] and (leaders or losers):
@@ -172,7 +174,8 @@ def _top(con, run: Row, previous: Row | None, rows: list[Row], cfg: Row) -> Row:
         before, now = prev.get(pos), cur.get(pos)
         prices = [before[6], now[6]] if before and now and before[6] is not None and now[6] is not None else None
         spread = now[7] - before[7] if before and now and before[7] is not None and now[7] is not None else None
-        return {"id": pos, "instrument": r["instrument"], "name": r["name"], "issuer": r["issuer"],
+        return {"id": pos, "instrument": r["instrument"], "name": names.get(r.get("isin")) or r["name"],
+                "issuer": r["issuer"],
                 "book": r["book"], "book_name": r["bookName"] or r["book"], "day": p["total"],
                 "factor": dominant, "factor_label": FACTOR_LABELS[dominant], "factor_day": p[dominant],
                 "prices": prices, "spread_change_bp": spread}
