@@ -385,6 +385,7 @@ details.at-last .at-open::before{content:"показать"} details.at-last[ope
     <a href="#funding" data-sec="funding"><svg viewBox="0 0 16 16"><path d="M12.5 3.5l-9 9M5 6.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM11 12.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z"/></svg><span class="lbl">Фондирование</span><span class="nb" data-count="funding"></span><span class="dot" data-nav="funding"></span></a>
     <div class="grp">Программа</div>
     <a href="#up" data-sec="up"><svg viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg><span class="lbl">Обновления</span><span class="nb" id="nav-ver"></span></a>
+    <a href="#email" data-sec="email"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="m3 5 5 4 5-4"/></svg><span class="lbl">Рассылка PnL</span><span class="dot" data-nav="email" aria-hidden="true"></span></a>
     <!-- редкое (TDM#551): под кнопкой «Дополнительно»; открытость помнит браузер -->
     <button class="st-more" id="st-more" type="button" aria-expanded="false" aria-controls="st-more-l"><span class="lbl">Дополнительно</span><span class="dot"></span><span class="chev" aria-hidden="true"></span></button>
     <div class="st-more-l" id="st-more-l" hidden>
@@ -881,6 +882,12 @@ details.at-last .at-open::before{content:"показать"} details.at-last[ope
       <div data-desk-backup></div>
     </section>
 
+    <section class="sec" id="sec-email" data-sec="email" aria-labelledby="h-email">
+      <div class="sec-h"><div><h1 id="h-email">Рассылка PnL</h1><p>Ежедневное письмо с итогом PnL, разбивкой по книгам и главными движениями дня.</p></div>
+        <div class="badges"><span class="badge st" id="email-st">…</span></div></div>
+      <div data-desk-flash-email></div>
+    </section>
+
     <!-- ========== Обновление программы (свои стиль и скрипт; данные: /api/v1/update; GitHub — desk-updater.js) ========== -->
     <section class="sec" id="up" data-sec="up" aria-labelledby="h-up">
       <style>
@@ -1242,7 +1249,7 @@ async function api(method, url, body){
    #net (и #srv, #lan, #fw внутри), #users; подразделы — #adapter/<подраздел> (TDM#551, settings-nav.js); #ovp и #indexes — места
    для модулей ОВП и «Индексов ставок» (видны, когда модуль открыл DeskSettings.slot('ovp-types') / slot('index-codes')) ---------- */
 const NAV = window.DeskSettingsNav;
-const SECTIONS = ['hub', 'adapter', 'ovp', 'indexes', 'entities', 'books', 'funding', 'auto', 'calc', 'backup', 'up', 'diag', 'net', 'users'];
+const SECTIONS = ['hub', 'adapter', 'ovp', 'indexes', 'entities', 'books', 'funding', 'auto', 'calc', 'backup', 'email', 'up', 'diag', 'net', 'users'];
 const INNER = {dg:'diag', rc:'diag', bf:'diag', eff:'diag', 'eff-card':'diag', lan:'net', srv:'net', fw:'net', 'net-urls':'net',
   'ad-status':'adapter', 'ad-actions':'adapter', 'ad-check':'adapter', 'sess-card':'users'};
 function available(id){  // раздел-место (#ovp) без модуля не открывается
@@ -2567,6 +2574,7 @@ function mountTabs(a, reload){
 })();
 </script>
 <script src="desk-backup.js"></script>
+<script src="desk-flash-email.js"></script>
 <script src="desk-acquisition.js"></script>
 <script src="desk-services.js"></script>
 <script src="settings-ocp-types.js"></script>
