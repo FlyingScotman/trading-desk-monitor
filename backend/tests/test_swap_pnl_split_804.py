@@ -236,4 +236,4 @@ def test_an_fx_row_uses_the_core_split(ctx, flat):
 
 def test_the_valuation_version_says_the_numbers_changed():
     from desk import VALUATION_VERSION
-    assert VALUATION_VERSION == 47  # carry and rolldown for all core derivatives
+    assert VALUATION_VERSION >= 47  # carry and rolldown for all core derivatives

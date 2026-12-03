@@ -45,6 +45,8 @@ PAST_U7 = "future past the last fx_input_pairs point (2027-09-17): the curve end
 CNY_NODES = [("CRZ6", Z6, "12.10", "12.12"), ("CRH7", H7, "12.60", "12.62"), ("CRM7", M7, "13.10", "13.12"),
              ("CRU7", U7, "13.60", "13.62")]
 CNY_POINTS = {"CRZ6": 0.16, "CRH7": 0.66, "CRM7": 1.16, "CRU7": 1.66}
+CNY_SWAPS = ["CNYRUBTODTOM:TOD/TOM", "CNYRUB_TOM1D:TOM/SPT"]
+CNY_FAR_RESULTS = (("CRZ7", Z7, "14.00"), ("CRH8", H8, "14.50"))
 
 
 @pytest.fixture(scope="module")
@@ -341,16 +343,19 @@ def test_a_group_with_no_usable_future_leaves_the_far_futures_in(ctx):
     assert curve_and_lineage(ctx, view(ctx, [g], mutate=results(ctx, *FAR_RESULTS[:4]))) == expected
 
 
-def test_cny_with_exchange_swap_points_keeps_its_far_futures(ctx):
-    """The group is not taken for CNY while the cut has the exchange's swap points: its futures are as before."""
-    def cny_results(d):
-        row = next(r for r in ctx.market.futures_prices if r["secid"] == "CRZ6")
-        d["futures_prices"] += [{**copy.deepcopy(row), "secid": s, "last_del_date": dt.isoformat(),
-                                 "last_trade_date": dt.isoformat(), "settle_rub_per_unit": p} for s, dt, p in (("CRH7", H7, "12.70"), ("CRZ7", Z7, "13.40"))]
-    expected = curve_and_lineage(ctx, view(ctx, mutate=cny_results), "CNY")
-    got = curve_and_lineage(ctx, view(ctx, [group("CNY", nodes=CNY_NODES)], mutate=cny_results), "CNY")
-    assert got == expected
-    assert got[1]["futures"] == ["CRZ6", "CRH7", "CRZ7"] and "extrapolation" not in got[1] and got[0][-1][0] == Z7_VALUE
+def test_cny_eod_keeps_exchange_swap_discount_factors_with_the_group(ctx):
+    def cny_results(data):
+        row = next(r for r in data["futures_prices"] if r["secid"] == "CRZ6")
+        data["futures_prices"].append({
+            **row, "secid": "CRH7", "last_del_date": H7.isoformat(), "last_trade_date": H7.isoformat(),
+            "settle_rub_per_unit": "12.70",
+        })
+
+    settlement_nodes, _ = curve_and_lineage(ctx, view(ctx, mutate=cny_results), "CNY")
+    group_nodes, cny = curve_and_lineage(ctx, view(ctx, [group("CNY", nodes=CNY_NODES)], mutate=cny_results), "CNY")
+    assert group_nodes[:2] == settlement_nodes[:2]
+    assert cny["swaps"][:2] == CNY_SWAPS
+    assert "fx_input_pairs:CRH7" in cny["swaps"] and cny["dropped"]["CRH7"] == LEFT_OUT
 
 
 def test_the_setting_off_with_a_group_and_far_futures_takes_neither(ctx):
@@ -497,15 +502,66 @@ def test_an_end_of_day_cut_does_not_check_the_age(ctx, cut):
 # --- CNY: the exchange's swap points first ---------------------------------------------------------------------------
 
 
-def test_cny_with_exchange_swap_points_keeps_them(ctx):
-    market = view(ctx, [group("CNY", nodes=CNY_NODES)])
-    assert [q["secid"] for q in market.fx_swap_quotes("CNY")] == ["CNYRUBTODTOM", "CNYRUB_TOM1D"]
-    _, _, lin = curves_of(ctx, market)
+def add_cny_far_results(data):
+    template = next(row for row in data["futures_prices"] if row["secid"] == "CRZ6")
+    data["futures_prices"] += [
+        {**template, "secid": secid, "last_del_date": day.isoformat(), "last_trade_date": day.isoformat(),
+         "settle_rub_per_unit": price}
+        for secid, day, price in CNY_FAR_RESULTS
+    ]
+
+
+def test_cny_eod_takes_exchange_swaps_and_synchronous_points(ctx):
+    nodes = CNY_NODES[1:]
+    market = view(ctx, [group("CNY", nodes=nodes)], "eod_final", mutate=add_cny_far_results)
+    _, fx, lin = curves_of(ctx, market)
     cny = lin["CNY FX"]
-    assert cny["fx_input_group"] == {"status": "not_used", "reason": (
-        "CNY has exchange swap points in the cut: CNYRUBTODTOM:TOD/TOM, CNYRUB_TOM1D:TOM/SPT")}
-    assert cny["swaps"] == ["CNYRUBTODTOM:TOD/TOM", "CNYRUB_TOM1D:TOM/SPT"] and cny["futures"] == ["CRZ6"]
-    assert cny["points_source"] == "futures_prices" and cny["dropped"] == {}
+    secids = [n[0] for n in nodes]
+    labels = [*CNY_SWAPS, *(f"fx_input_pairs:{secid}" for secid in secids)]
+    assert cny["status"] == "ok" and cny["points_source"] == "fx_input_pairs"
+    assert cny["swaps"] == labels and cny["futures"] == [] and "anchor" not in cny
+    assert [q.label for q in fx.implied_requests["CNY FX"].curve.quotes] == labels
+    assert [n["label"] for n in cny["nodes"]] == labels
+    assert [(n["kind"], n["source"]) for n in cny["nodes"]] == [
+        ("swap", "fx_swaps"), ("swap", "fx_swaps"), *[("points", "fx_input_pairs")] * len(secids),
+    ]
+    assert cny["fx_input_group"]["status"] == "used" and cny["fx_input_group"]["nodes_used"] == secids
+    assert cny["dropped"] == {"CRZ6": LEFT_OUT, "CRZ7": PAST_U7, "CRH8": PAST_U7}
+    curve = fx.curves["CNY FX"].curve
+    assert curve.nodes[-1][0] == U7_VALUE and cny["last_node"] == U7_VALUE.isoformat()
+    assert cny["extrapolation"].startswith(f"flat-forward beyond {U7_VALUE}")
+    assert log_rate(curve, U7_VALUE, H8_VALUE) == pytest.approx(log_rate(curve, M7_VALUE, U7_VALUE))
+    for secid, vd in zip(secids, (H7_VALUE, M7_VALUE, U7_VALUE), strict=True):
+        assert forward(ctx, fx, "CNY", vd) == pytest.approx(fx.spots["CNY"].rub_per_unit + CNY_POINTS[secid])
+
+
+@pytest.mark.parametrize(("group_state", "reason"), [
+    ("missing", None),
+    ("unusable", "no positive spot last price"),
+    ("bootstrap_failure", "the curve with the group's points did not build: synthetic: the quotes do not build"),
+])
+def test_cny_eod_uses_settlement_prices_when_the_group_cannot_be_used(ctx, monkeypatch, group_state, reason):
+    rows = None
+    if group_state != "missing":
+        rows = [group("CNY", nodes=CNY_NODES[1:], spot={"last": "0"} if group_state == "unusable" else None)]
+    if group_state == "bootstrap_failure":
+        refuse_build(monkeypatch, only_with_group_points=True)
+
+    market = view(ctx, rows, "eod_final", mutate=add_cny_far_results)
+    _, fx, lin = curves_of(ctx, market)
+    cny = lin["CNY FX"]
+    futures = ["CRZ6", "CRZ7", "CRH8"]
+    assert cny["status"] == "ok" and cny["points_source"] == "futures_prices"
+    assert cny["swaps"] == CNY_SWAPS and cny["futures"] == futures and "anchor" not in cny
+    assert [n["label"] for n in cny["nodes"]] == [*CNY_SWAPS, *futures]
+    assert cny["dropped"] == {} and "extrapolation" not in cny
+    assert cny["last_node"] == H8_VALUE.isoformat()
+    assert forward(ctx, fx, "CNY", H8_VALUE) == pytest.approx(float(CNY_FAR_RESULTS[-1][2]))
+    if reason is None:
+        assert "fx_input_group" not in cny
+    else:
+        info = cny["fx_input_group"]
+        assert info["status"] == "not_used" and info["reason"] == reason
 
 
 def test_cny_without_exchange_swap_points_takes_the_group(ctx):
@@ -527,8 +583,7 @@ def test_cny_without_exchange_swap_points_takes_the_group(ctx):
 
 
 def test_cny_exchange_swaps_that_were_all_dropped_leave_the_group(ctx):
-    """"Has exchange swap points" is what ``_swap_quotes`` returns: a CNY swap whose dates are not after each other
-    gives none, and the group is taken."""
+    """Malformed dates leave CNY with the group and the synthetic short-end anchor."""
     def cut(d):
         for r in d["fx_swaps"]:
             if r["base_ccy"] == "CNY":
@@ -538,7 +593,9 @@ def test_cny_exchange_swaps_that_were_all_dropped_leave_the_group(ctx):
     _, _, lin = curves_of(ctx, market)
     cny = lin["CNY FX"]
     assert cny["fx_input_group"]["status"] == "used" and cny["points_source"] == "fx_input_pairs"
-    assert all(why.startswith("far ") for k, why in cny["dropped"].items() if k.startswith("CNYRUB"))
+    assert cny["swaps"][0] == "anchor:TOD/TOM"
+    for label in CNY_SWAPS:
+        assert cny["dropped"][label].startswith("far ")
 
 
 def test_a_last_price_spot_must_be_positive(ctx):

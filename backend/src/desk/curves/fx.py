@@ -24,9 +24,9 @@
   (an end-of-day cut is not checked); a future is taken with a positive bid below its offer, an update clock not after
   the spot's and at most ``FX_INPUT_MAX_SKEW_SECONDS`` before it, a spread within ``FX_INPUT_MAX_SPREAD``, no reason from
   the hub, a value date at least 30 calendar days after the run's spot date and not already quoted by an exchange
-  swap. When the group spot has a settlement date it must match the run's spot date. Without a usable group,
-  ``fx_input_group`` of the lineage says why. CNY takes the group only when the cut has no exchange swap points
-  (``FX_INPUT_ONLY_WITHOUT_SWAPS``).
+  swap. When the group spot has a settlement date it must match the run's spot date. A usable group supplies the
+  futures nodes alongside any exchange swaps, including CNY's TOD/TOM and TOM/SPT in the final close (TDM#729,
+  owner's decision of 2026-12-03). Without a usable group, ``fx_input_group`` of the lineage says why.
   **Past the group** (TDM#733, owner's decision of 2026-11-13, option B): when the points are taken, the futures of
   ``futures_prices`` / ``futures_prices_intraday`` are **not used at all**, neither those on or before the last point's
   date nor the farther ones (a settlement price beside synchronous points would put the gap between the run's spot and
@@ -39,7 +39,7 @@
   ``fx_input_group`` (``run_id``, ``content_sha256``, ``known_at``, the spot's
   source, clock, mid and age, ``nodes_used``, ``nodes_dropped`` ticker -> reason) when taken; else ``fx_input_group``
   ``status = not_used`` and ``reason`` (the hub's stale reasons of the dataset such as ``no_completed_capture``, an
-  unusable spot, CNY's exchange swaps, ...). A snapshot of a hub before 1.9 (no dataset) leaves the key out and the curve
+  unusable spot or a failed bootstrap). A snapshot of a hub before 1.9 (no dataset) leaves the key out and the curve
   built from swap points and futures. Both futures sources use TOM of ``last_trade_date`` on the run's spot calendar
   and the same 30-day minimum (TDM#730). Without a TOD/TOM swap the first post-spot forward is extrapolated back to
   the curve date.
@@ -221,10 +221,6 @@ SPOT_SOURCES = ("market", "cets_tom")
 SWAP_LAG = {"TOD": 0, "TOM": 1, "SPT": 2}
 MAIN_CCYS = ("USD", "EUR", "CNY")
 """Currencies whose missing FX-implied curve the lineage reports (the others only when they have quotes)."""
-FX_INPUT_ONLY_WITHOUT_SWAPS = ("CNY",)
-"""Currencies whose exchange swap points (``fx_swaps``) keep the implied curve to themselves: their FX input group is
-taken only when the cut has none (owner's decision of 2026-11-13, TDM#729: CNY has the exchange's TOD/TOM and TOM/SPT
-swaps at the end of the day, an intraday cut has none). USD and EUR take the group whenever it is usable."""
 FX_INPUT_MAX_SPOT_AGE_SECONDS = Decimal(1800)
 """**Provisional** (the orchestrator's, TDM#729; the hub sets no tolerance): an ``intraday`` cut does not take a group whose
 spot quote is older than this at the cut (``spot_age_seconds_at_cut``), or of an unknown age. An end-of-day cut
@@ -494,10 +490,12 @@ def _input_node_why(n: FxInputNode, g: FxInputGroup, vd: date, spot_date: date, 
 def _input_points(market: Any, ccy: str, spot: FxSpot, cal: BusinessCalendar, bd: date, options: FxOptions,
                   exchange: list[FxSwapPointsQuote]
                   ) -> tuple[list[FxSwapPointsQuote], dict[str, Any] | None, dict[str, dict[str, Any]]]:
-    """The forward points of the currency's FX input group (module docstring) as swap points from the
-    run's spot date, and the lineage's ``fx_input_group``: used (the group's identity, its spot and the futures taken or
-    left out) or ``not_used`` with the reason. A snapshot without the dataset (a hub before contract 1.9) gives no points
-    and no entry. Also returns the source data by accepted quote label."""
+    """Return the group's forward points from the run's spot date, with exchange swap dates reserved.
+
+    Also return the ``fx_input_group`` lineage and source data by accepted quote label. A usable group records its
+    identity, spot and futures taken or left out. An unusable group records ``not_used`` and the reason. A snapshot
+    without the dataset (a hub before contract 1.9) gives no points and no entry.
+    """
     if not market.has_fx_input_pairs:
         return [], None, {}
 
@@ -512,8 +510,6 @@ def _input_points(market: Any, ccy: str, spot: FxSpot, cal: BusinessCalendar, bd
         return unused(pick.why_none)
     if g.spot.settle_date is not None and g.spot.settle_date != spot.value_date:
         return unused(f"group spot settlement date {g.spot.settle_date} differs from run spot date {spot.value_date}")
-    if ccy in FX_INPUT_ONLY_WITHOUT_SWAPS and exchange:
-        return unused(f"{ccy} has exchange swap points in the cut: {', '.join(q.label for q in exchange)}")
     if market.snapshot.cut_type == "intraday":
         age = g.spot_age_seconds_at_cut
         if age is None or age > FX_INPUT_MAX_SPOT_AGE_SECONDS:
@@ -644,10 +640,12 @@ def _implied_from(market: Any, ccy: str, spot: FxSpot, cal: BusinessCalendar, ru
                   options: FxOptions, exchange: list[FxSwapPointsQuote], swap_dropped: dict[str, str],
                   points: list[FxSwapPointsQuote], group: dict[str, Any] | None, inputs: dict[str, dict[str, Any]]
                   ) -> tuple[FxImpliedCurveRequest, DiscountCurve, dict[str, Any]]:
-    """The curve of ``_implied`` from the exchange's swap points, the group's
-    ``points`` and the futures past the last swap point. With the points (TDM#733) no future is taken: the curve ends at
-    the last point and core extends it flat-forward; every future left out is in ``dropped`` with the reason. Without
-    them (none) the curve is as before: the futures past the last swap point, the far ones included."""
+    """Build from exchange swaps and either synchronous points or futures outrights.
+
+    With synchronous points, the curve ends at the group's last point and core extends it flat-forward (TDM#733).
+    Without them, the curve takes futures outrights past the last exchange swap. The lineage records the reason for
+    each future left out.
+    """
     quotes, dropped = list(exchange), dict(swap_dropped)
     last = max((q.far_date for q in exchange), default=None)
     last_points = max((q.far_date for q in points), default=None)
