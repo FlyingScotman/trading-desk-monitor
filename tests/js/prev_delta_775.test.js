@@ -178,7 +178,7 @@ t('lib/real.js: prevNotional, newToPrev, prevNoFact позиции и M.prevRun 
   assert.strictEqual(M.pos[ids[1]].newToPrev, true);
   assert.strictEqual(M.pos[ids[2]].prevNoFact, true);
   assert.strictEqual(M.pos[ids[3]].prevNotional, null);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(M.prevRun)), { runId: 3, date: '2026-10-20', closed: [{ positionId: 'Z', book: 'B1', ccy: 'EUR', portfolio: 'HTM', name: 'Закрытая', notional: 2e6 }] });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(M.prevRun)), { runId: 3, date: '2026-10-20', closed: [{ positionId: 'Z', book: 'B1', ccy: 'EUR', portfolio: 'HTM', name: 'Закрытая', isin: null, notional: 2e6 }] });
   const p = M.pos[ids[0]], d = K.prevDelta(p);
   assert.strictEqual(d.face, p.notional - 5e6);
 });

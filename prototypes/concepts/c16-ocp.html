@@ -443,7 +443,7 @@
     if (d.unconfirmed && (d.unconfirmed.items || []).length) {
       const up = panel('Не вошло в ОВП: единица номинала не подтверждена');
       up.querySelector('.bd').innerHTML = '<div class="k-note" style="color:var(--warn)" data-c16-unconfirmed>' + esc(d.unconfirmed.text) + '</div>' +
-        '<div class="k-note">Позиции: ' + d.unconfirmed.items.map(posLink).join(', ') + '</div>';
+        '<div class="k-note">Позиции: ' + d.unconfirmed.items.map(id => posLink(id)).join(', ') + '</div>';
       wrap.appendChild(up);
     }
 
@@ -579,7 +579,11 @@
   const keyOf = r => rowKey(r.x.book, r.x.entity, r.x.books);
   const mm2 = v => '<span class="' + f.cls(Math.round((v || 0) / 1e4)) + '">' + f.mns(v, 2) + '</span>';
   const dl = (h, t) => '<a href="' + esc(h) + '">' + esc(t) + '</a>';
-  const posLink = id => id ? dl('c03-blotter.html?pos=' + encodeURIComponent(id), id) : '—';
+  const posLink = (id, row) => {
+    const p = row || M.pos[id];
+    const name = p ? K.nameCell(p, p.name || id) : esc(id);
+    return id ? '<a href="c03-blotter.html?pos=' + encodeURIComponent(id) + '" title="' + esc(id) + '">' + name + '</a>' : name || '—';
+  };
   function item(p, i, line) {
     const bits = [];
     if (i.kind === 'report') bits.push('отчёт ОВП от ' + esc(f.date(i.valid_date)) + (i.file ? ', файл ' + esc(i.file) : '') + (i.rows ? ', строк: ' + esc(i.rows) : ''));
@@ -673,8 +677,8 @@
       if (i.restored === false) bits.push('<span class="warn">состав остатка не восстановлен: данные прочитаны иначе, чем в прогоне</span>');
       if (i.accounts && i.accounts.length) bits.push('<span class="mut3">' + esc(i.accounts.map(a => [a.account_id, a.ledger, f.n(a.balance_ccy, 0)].filter(x => x != null && x !== '').join(' ')).join('; ')) + '</span>');
     } else {
-      bits.push(i.kind === 'liability' ? 'пассив фондирования: ' + posLink(i.position_id) : posLink(i.position_id));
-      if (i.name) bits.push(esc(i.name));
+      const link = posLink(i.position_id, K.aliasRow(i));
+      bits.push(i.kind === 'liability' ? 'пассив фондирования: ' + link : link);
       bits.push(esc('вид строки: ' + compName(i.component)));
       if (i.kind === 'position' && basisText(i)) bits.push('<span class="mut3" data-c16-origin-basis>' + esc(basisText(i)) + '</span>');
       if (i.kind === 'position') bits.push('<span class="' + (i.set && i.set.carried ? 'warn' : 'mut3') + '" data-c16-origin-set>' + esc(setText(i.set, 'позиций')) + '</span>');
@@ -802,6 +806,7 @@
         K.tableToolsAll(out);
       }).catch(e => { out.innerHTML = '<div class="k-empty">' + esc(e.gone ? M.RUN_GONE : 'Разбор не загрузился: ' + e.message) + '</div>'; });
     };
+    K.live(o.el, 'alias', draw);
     draw();
     return o;
   }
@@ -920,7 +925,7 @@
   K.commands && K.commands([{ label: 'ОВП: обновить', run: load }]);
   // фильтр шапки (к ОВП не применяется — меняется только пометка «в шапке: …») и формат отрицательных «(1) / −1»
   // (#153, #262): перерисовать из последнего ответа
-  K.onFilter(render);
+  K.onFilter(e => { if (!e?.names) render(); });
   K.on('numfmt', render);
   load();
 })();

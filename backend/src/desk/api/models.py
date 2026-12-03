@@ -419,6 +419,7 @@ class OcpOriginItem(BaseModel):
     pv: float | None = None
     note: str = ""
     name: str | None = Field(None, description="position, liability: the run's name of the instrument")
+    isin: str | None = Field(None, description="position, liability: the security's ISIN for display alias lookup")
     instr_type: str | None = None
     asset_class: str | None = None
     maturity: str | None = None

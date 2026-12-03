@@ -378,7 +378,7 @@ t('страницы: C05 и C09 ждут историю рынка, C11 — ис
   assert.ok(/M\.loadHistory\(null, M\.util\.addDays\(M\.asOf, -60\)\)/.test(c03) && /M\.loadHistory\(\[p\.id\], null\)/.test(c03), 'C03: спарклайн — 60 дней, карточка — выбранная бумага');
   const c08 = P('concepts/c08-calendar.html');
   assert.ok(/M\.loadCal\(\)/.test(c08) && /whenFlows\(C\.flows/.test(c08), 'C08: календарь и строки — по ответу');
-  assert.ok(/M\.calStatus/.test(c08) && /K\.onAlias\(render\)/.test(c08), 'C08: сбой отличается от «статика не разобрана»; алиасы подставляются и после календаря');
+  assert.ok(/M\.calStatus/.test(c08) && /K\.onAlias\(\(\) => render\(true\)\)/.test(c08), 'C08: сбой отличается от «статика не разобрана»; открытая панель переживает смену алиаса');
   assert.ok(/K\.histAxis/.test(c13) && /K\.histOn/.test(c13), 'C13: ряды разных запросов — по дате');
   assert.ok(/K\.histOn/.test(c11), 'C11: ряды на общей оси по дате');
 });

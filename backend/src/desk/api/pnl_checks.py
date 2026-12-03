@@ -110,7 +110,7 @@ def observe(r: dict[str, Any]) -> Obs:
     a = amounts(r.get("pnl"))
     extra = (r.get("pnl") or {}).get("extra") or {}
     return {"date": r["date"], "runId": r["runId"], "ref": f"{r['book']}|{r['positionId']}", "book": r["book"],
-            "positionId": r["positionId"], "name": r.get("name"), "ccy": r.get("ccy"), "a": a,
+            "positionId": r["positionId"], "name": r.get("name"), "isin": r.get("isin"), "ccy": r.get("ccy"), "a": a,
             "ratesLinear": _num(extra.get("rates_linear")), "clean": r.get("clean"), "quality": r.get("quality"),
             "dv01": r.get("dv01"), "pv": r.get("pv"), "quantity": r.get("quantity"), "noPnl": r.get("noPnl"),
             "reason": a["reason"]}
@@ -209,7 +209,8 @@ class Unexplained:
         total = pos_total.value() or 0.0
         main = max(by_group, key=lambda k: abs(by_group[k].value() or 0.0))
         first = rows[0]
-        ident = {"ref": first["ref"], "book": first["book"], "positionId": first["positionId"], "name": first["name"]}
+        ident = {"ref": first["ref"], "book": first["book"], "positionId": first["positionId"],
+                 "name": first["name"], "isin": first.get("isin")}
         for code, (s, k) in by_reason.items():
             r = self.reasons[code]
             r["positions"] += 1
@@ -219,7 +220,7 @@ class Unexplained:
             else:
                 heapq.heappushpop(r["top"], entry)
         reason = max(by_reason, key=lambda k: abs(by_reason[k][0].value() or 0.0)) if by_reason else None
-        item = {"ref": first["ref"], "book": first["book"], "positionId": first["positionId"], "name": first["name"],
+        item = {**ident,
                 "total": total, "other": pos_other.value(), "reported": pos_reported.value(), "rows": n,
                 "group": main, "groupLabel": UNEXPL_GROUPS[main], "methods": [m or None for m in methods],
                 "reason": reason, "reasonLabel": reason_label(reason) if reason else None,
@@ -302,7 +303,7 @@ def finding(sev: str, check: str, o: Obs | None, value: float | None, text: str,
     return {"sev": sev, "check": check, "date": day or (o["date"] if o else None), "dateTo": day_to,
             "ref": o["ref"] if o else None, "book": o["book"] if o else None,
             "positionId": o["positionId"] if o else None, "name": name or (o["name"] if o else None),
-            "value": value, "text": text}
+            "isin": o["isin"] if o else None, "value": value, "text": text}
 
 
 def result(findings: list[dict[str, Any]], checked: int, ok_note: str, no_data: str) -> Check:

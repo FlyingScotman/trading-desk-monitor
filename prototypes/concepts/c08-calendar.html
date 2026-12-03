@@ -188,6 +188,16 @@ table.mini td.n, table.mini th.n { text-align: right; font-variant-numeric: tabu
   // строки за ячейкой приходят отдельным запросом (TDM#629): лист открывается сразу, строки — по ответу (в демо flows — сразу объект)
   const whenFlows = (r, fn) => r && typeof r.then === 'function' ? r.then(fn) : fn(r);
   const setSub = (bd, html) => { const x = bd.parentElement && bd.parentElement.querySelector('.st'); if (x) x.innerHTML = html; };
+  function watchFlows(bd, rows, html, security) {
+    const draw = () => {
+      K.aliasRows(rows);
+      if (security) bd.parentElement.querySelector('.t').innerHTML = K.nameCell(K.aliasRow(security));
+      bd.innerHTML = html();
+      K.tableToolsAll(bd);
+    };
+    K.live(bd, 'alias', draw);
+    draw();
+  }
   function closeSheet() { if (sheetEl) { sheetEl.scrim.remove(); sheetEl.d.remove(); sheetEl = null; } }
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && sheetEl && document.querySelectorAll('.k-drawer').length === 1) closeSheet(); }, true);
 
@@ -285,14 +295,13 @@ table.mini td.n, table.mini th.n { text-align: right; font-variant-numeric: tabu
     const by = k => ev.filter(x => x.kind === k);
     const kinds = KINDS.filter(k => ev.some(x => x.kind === k));
     const from = U.addDays(M.asOf, 1);
-    const open = (title, q) => {
-      const bd = sheet(esc(title), '');
+    const open = (title, q, security) => {
+      const bd = sheet(security ? K.nameCell(security) : esc(title), '');
       bd.innerHTML = K.loadingNote('Загрузка строк…');
       whenFlows(C.flows(Object.assign({ market: 'fx', ccy, from, to: e }, q)), j => {
         if (!bd.isConnected) return;
         setSub(bd, j.count + ' событий · ' + fmt(j.amount) + ' ' + unit + (j.count > j.rows.length ? ' · показаны крупнейшие ' + j.rows.length : ''));
-        bd.innerHTML = flowsTable(j.rows, { fmt: v => f.mn(v, 1), unit });
-        K.tableToolsAll(bd);
+        watchFlows(bd, j.rows, () => flowsTable(j.rows, { fmt: v => f.mn(v, 1), unit }), security);
       });
     };
     const perCcy = ccys.map(c => { const a = C.fx.filter(r => r.ccy === c && inH(r.date)); return { c, cpn: sumBy(a.filter(r => r.kind === 'cpn'), r => r.amount), red: sumBy(a.filter(r => r.kind !== 'cpn'), r => r.amount) }; });
@@ -331,12 +340,12 @@ table.mini td.n, table.mini th.n { text-align: right; font-variant-numeric: tabu
     pt.querySelector('.bd').classList.add('flush');
     K.table(pt.querySelector('.bd'), { viewKey: 'c08-offers-redemptions',
       rows: C.fxEvents.filter(x => x.ccy === ccy && inH(x.date)).map((x, i) => Object.assign({ id: 'x' + i, val: x.amount }, x)), maxHeight: '55vh', sort: [['date', 1]], rowCls: r => r.kind === 'put' ? 'putrow' : '',
-      onRow: r => { if (r.pos) K.card(r.pos); else open(r.name, { secid: r.secid }); },
+      onRow: r => { if (r.pos) K.card(r.pos); else open(r.name, { secid: r.secid }, r); },
       columns: [
         { key: 'date', label: 'Дата', date: true, fmt: v => f.date(v) },
         { key: 'days', label: 'Дней', num: true, val: r => Math.round(U.yearsTo(r.date) * 365.25), fmt: v => '<span class="' + (v <= 30 ? 'soon' : '') + '">' + v + '</span>' },
         { key: 'kind', label: 'Событие', fmt: v => '<span class="kb" style="--c:' + KC[v] + '">' + KN[v] + '</span>' },
-        { key: 'name', label: 'Выпуск', fmt: (v, r) => esc(v) + (r.held ? ' <span class="held">в портфеле</span>' : '') },
+        { key: 'name', label: 'Выпуск', fmt: (v, r) => K.nameCell(r, v) + (r.held ? ' <span class="held">в портфеле</span>' : '') },
         { key: 'issuer', label: 'Эмитент', fmt: v => '<span class="mut">' + esc(v || '—') + '</span>' },
         { key: 'val', label: unit, num: true, fmt: v => f.mn(v, 0), sum: true, drill: false },
       ],
@@ -372,10 +381,9 @@ table.mini td.n, table.mini th.n { text-align: right; font-variant-numeric: tabu
         if (fromRows) j.rows.forEach(r => add(r.type, r.kind, r.amount, 1));
         else C.rub.filter(ok).forEach(r => add(r.type, r.kind, st.big ? r.bigAmount : r.amount, st.big ? r.bigCount : r.count));
         const mx = Math.max(1, ...Object.values(g).map(x => x.cpn + x.red));
-        bd.innerHTML = '<div class="k-sec">По типу' + (fromRows && j.count > j.rows.length ? ' (крупнейшие ' + j.rows.length + ')' : '') + '</div><table class="mini" data-vk="c08-sheet-bytype" data-title="Выплаты по типу"><thead><tr><th>Тип</th><th class="n">Событий</th><th class="n">Купоны</th><th class="n">Погаш. + оферты</th><th style="width:30%"></th></tr></thead><tbody>' +
+        watchFlows(bd, j.rows, () => '<div class="k-sec">По типу' + (fromRows && j.count > j.rows.length ? ' (крупнейшие ' + j.rows.length + ')' : '') + '</div><table class="mini" data-vk="c08-sheet-bytype" data-title="Выплаты по типу"><thead><tr><th>Тип</th><th class="n">Событий</th><th class="n">Купоны</th><th class="n">Погаш. + оферты</th><th style="width:30%"></th></tr></thead><tbody>' +
           C.types.filter(t => g[t.id]).map(t => { const x = g[t.id]; return '<tr><td><b style="color:' + TYPE_C[t.id] + '">■</b> ' + esc(t.label) + '</td><td class="n mut">' + x.n + '</td><td class="n">' + fmt(x.cpn) + '</td><td class="n">' + fmt(x.red) + '</td><td>' + K.bar(x.cpn + x.red, mx, true) + '</td></tr>'; }).join('') + '</tbody></table>' +
-          '<div class="k-sec">Выпуски</div>' + flowsTable(j.rows, { fmt: v => f.bn(v, 2), unit, type: true });
-        K.tableToolsAll(bd);
+          '<div class="k-sec">Выпуски</div>' + flowsTable(j.rows, { fmt: v => f.bn(v, 2), unit, type: true }));
       });
     };
     const kp = (label, a, sub, q) => K.kpi(label, a.length ? '<span class="dr" data-q=\'' + JSON.stringify(q) + '\' data-t="' + esc(label.replace(/<[^>]+>/g, '').replace('● ', '').replace('■ ', '')) + '">' + fmt(sumBy(a, x => x.val)) + '</span> <span class="mut" style="font-size:11px">bn ₽</span>' : '<span class="mut3">—</span>', sub);
@@ -424,7 +432,7 @@ table.mini td.n, table.mini th.n { text-align: right; font-variant-numeric: tabu
     pb.querySelector('.bd').classList.add('flush', 'scroll'); pb.querySelector('.bd').style.maxHeight = '520px';
     const bigList = C.rubBig.filter(x => inH(x.date));
     pb.querySelector('.bd').innerHTML = bigList.length ? '<table class="mini" data-vk="c08-big-redemptions" data-title="Крупные погашения и оферты"><thead><tr><th>Дата</th><th>Событие</th><th>Выпуск</th><th>Тип</th><th class="n">Объём, bn ₽</th></tr></thead><tbody>' +
-      bigList.map(x => '<tr' + (x.pos ? ' data-card="' + x.pos + '"' : '') + '><td data-date="' + x.date + '">' + f.date(x.date) + '</td><td><span class="kb" style="--c:' + KC[x.kind] + '">' + KN[x.kind] + '</span></td><td>' + esc(x.name) + (x.held ? ' <span class="held">в портфеле</span>' : '') + '</td><td><b style="color:' + TYPE_C[x.type] + '">■</b> ' + esc(TL[x.type] || x.type) + '</td><td class="n"><b>' + f.bn(x.amount, 1) + '</b></td></tr>').join('') + '</tbody></table>' +
+      bigList.map(x => '<tr' + (x.pos ? ' data-card="' + x.pos + '"' : '') + '><td data-date="' + x.date + '">' + f.date(x.date) + '</td><td><span class="kb" style="--c:' + KC[x.kind] + '">' + KN[x.kind] + '</span></td><td>' + K.nameCell(x) + (x.held ? ' <span class="held">в портфеле</span>' : '') + '</td><td><b style="color:' + TYPE_C[x.type] + '">■</b> ' + esc(TL[x.type] || x.type) + '</td><td class="n"><b>' + f.bn(x.amount, 1) + '</b></td></tr>').join('') + '</tbody></table>' +
       '<div class="k-note" style="padding:6px 10px">' + bigList.length + ' событий за горизонт; остальное — в агрегатах</div>' : '<div class="k-empty">в горизонте нет</div>';
   }
 
@@ -432,7 +440,7 @@ table.mini td.n, table.mini th.n { text-align: right; font-variant-numeric: tabu
   function flowsTable(rows, o) {
     if (!rows.length) return '<div class="k-empty">нет выплат</div>';
     return '<table class="mini" data-vk="c08-sheet-flows-' + (o.type ? 'rub' : 'fx') + '" data-title="Выплаты выпусков"><thead><tr><th>Дата</th><th>Событие</th><th>Выпуск</th><th>Эмитент</th>' + (o.type ? '<th>Тип</th>' : '') + '<th class="n">Сумма, ' + o.unit + '</th></tr></thead><tbody>' +
-      rows.map(x => '<tr' + (x.pos ? ' data-card="' + x.pos + '"' : '') + '><td data-date="' + x.date + '">' + f.date(x.date) + '</td><td><span class="kb" style="--c:' + KC[x.kind] + '">' + KN[x.kind] + '</span>' + (x.est ? ' <span class="mut3" title="купон ещё не объявлен (по последнему) или оферта: возможный объём">≈</span>' : '') + '</td><td>' + esc(x.name) + (x.held ? ' <span class="held">в портфеле</span>' : '') + '</td><td class="mut">' + esc(x.issuer || '—') + '</td>' +
+      rows.map(x => '<tr' + (x.pos ? ' data-card="' + x.pos + '"' : '') + '><td data-date="' + x.date + '">' + f.date(x.date) + '</td><td><span class="kb" style="--c:' + KC[x.kind] + '">' + KN[x.kind] + '</span>' + (x.est ? ' <span class="mut3" title="купон ещё не объявлен (по последнему) или оферта: возможный объём">≈</span>' : '') + '</td><td>' + K.nameCell(x) + (x.held ? ' <span class="held">в портфеле</span>' : '') + '</td><td class="mut">' + esc(x.issuer || '—') + '</td>' +
         (o.type ? '<td><b style="color:' + (TYPE_C[x.type] || '#888') + '">■</b> ' + esc(((M.marketCal.types.find(t => t.id === x.type)) || {}).label || x.type) + '</td>' : '') + '<td class="n"><b>' + (x.amount == null ? '—' : o.fmt(x.amount)) + '</b></td></tr>').join('') + '</tbody></table>';
   }
   // границы периода (неделя или месяц) в пределах горизонта: для запроса строк
@@ -440,8 +448,9 @@ table.mini td.n, table.mini th.n { text-align: right; font-variant-numeric: tabu
 
   // ---------- отрисовка ----------
   const view = document.getElementById('view'), kpis = document.getElementById('kpis');
-  function render() {
-    closeSheet(); K.tip(null, null);
+  function render(keepSheet = false) {
+    if (!keepSheet) closeSheet();
+    K.tip(null, null);
     charts.forEach(c => c.dispose()); charts = [];
     view.innerHTML = ''; kpis.innerHTML = '';
     renderBar();
@@ -472,7 +481,7 @@ table.mini td.n, table.mini th.n { text-align: right; font-variant-numeric: tabu
     if (a) a.onclick = e => { e.preventDefault(); calBroken = null; calRetry = true; render(); };
   }
   K.onFilter(() => { if (st.mode === 'pf') render(); });
-  K.onAlias(render);  // имена бумаг: в портфеле — из позиций, в календаре рынка — M.marketCal (алиасы могли прийти позже него)
+  K.onAlias(() => render(true));  // Открытая панель выплат обновляет свои строки по тому же событию.
   K.on('numfmt', () => { if (st.mode !== 'pf') render(); });  // рынок (fx, rub) от фильтра не зависит (#153)
   K.commands([['pf', 'Наш портфель'], ['fx', 'Валютные бонды РФ'], ['rub', 'Рублёвый рынок']].map(([k, t]) => ({ label: 'Календарь: ' + t, run: () => { st.mode = k; save(); render(); } })));
   render();

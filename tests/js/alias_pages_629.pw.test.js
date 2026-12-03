@@ -8,42 +8,7 @@ const assert = require('assert');
 const fs = require('fs'), path = require('path');
 const { TEXT: RUN } = require('./fixtures/concepts_run');
 const pw = (() => { try { return require('/opt/node22/lib/node_modules/playwright'); } catch (e) { try { return require('playwright'); } catch (e2) { return null; } } })();
-const ROOT = path.join(__dirname, '..', '..', 'prototypes');
-const ORIGIN = 'http://desk.test';
-const TYPES = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
-const json = (route, body, status) => route.fulfill({ status: status || 200, contentType: 'application/json', body: JSON.stringify(body) });
-const ALIAS = 'АЛИАС-ТЕСТ-629';
-
-// страница на файлах prototypes/; ответ алиасов ждёт release(isin); extras — window.DESK_EXTRAS страницы; api — остальные ответы
-async function open(browser, page, { D = JSON.parse(RUN), extras = { notes: [] }, api, store = {}, search = '', ready = () => document.documentElement.dataset.ready === '1' || (window.MOCK && !window.CONCEPTS_RUN_EMPTY && document.querySelector('.k-page')) }) {
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
-  const pg = await ctx.newPage(), errors = [];
-  let gate, isin = null;
-  const opened = new Promise(r => { gate = r; });
-  pg.on('pageerror', e => errors.push(e.message));
-  await pg.addInitScript(s => { try { Object.entries(s).forEach(([k, v]) => localStorage.setItem(k, v)); } catch (e) { } }, store);
-  await pg.route('**/*', route => {
-    const u = new URL(route.request().url());
-    if (u.origin !== ORIGIN) return route.abort();
-    if (u.pathname === '/concepts-run.js') return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.CONCEPTS_RUN = ' + JSON.stringify(D) + ';' });
-    if (u.pathname === '/concepts-data.js') return route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.DESK_EXTRAS = ' + JSON.stringify(extras) + ';' });
-    if (u.pathname === '/api/v1/auth/state') return json(route, { enabled: false, user: null });
-    if (u.pathname === '/api/v1/instruments/aliases') {
-      // ответ приходит, только когда тест его отпустил
-      return opened.then(() => json(route, { aliases: [{ isin, alias: ALIAS, changed_by: 'local', changed_at: '2026-11-10T09:00:00+00:00' }] }));
-    }
-    if (u.pathname.startsWith('/api/')) {
-      if (api && api(u, route) === true) return undefined;
-      return json(route, {}, 404);
-    }
-    const f = path.join(ROOT, decodeURIComponent(u.pathname));
-    if (!f.startsWith(ROOT) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) return route.fulfill({ status: 404, body: '' });
-    return route.fulfill({ status: 200, contentType: TYPES[path.extname(f)] || 'application/octet-stream', body: fs.readFileSync(f) });
-  });
-  await pg.goto(ORIGIN + '/concepts/' + page + search);
-  await pg.waitForFunction(ready);
-  return { pg, ctx, errors, release: i => { isin = i; gate(); } };
-}
+const { open, json, ALIAS } = require('./fixtures/alias_pages');
 const weekdays = (end, n) => { const out = []; const d = new Date(end + 'T00:00:00Z'); while (out.length < n) { if (d.getUTCDay() % 6) out.unshift(d.toISOString().slice(0, 10)); d.setUTCDate(d.getUTCDate() + 1); } return out; };
 
 test('C17 renders a derivative horizon and its cash flows', { skip: pw ? false : 'нет Playwright' }, async () => {

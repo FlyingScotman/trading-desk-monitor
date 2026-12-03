@@ -2597,6 +2597,11 @@ export interface components {
              * @description position, liability: the run's name of the instrument
              */
             name?: string | null;
+            /**
+             * Isin
+             * @description position, liability: the security's ISIN for display alias lookup
+             */
+            isin?: string | null;
             /** Instr Type */
             instr_type?: string | null;
             /** Asset Class */

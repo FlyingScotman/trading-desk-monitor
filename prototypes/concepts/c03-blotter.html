@@ -357,7 +357,7 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
     // сделки дня по книгам шапки (TDM#585) — со ссылкой на C20
     const dt = K.dayTrades(d => { const x = document.getElementById('c3-dt'); if (x) x.innerHTML = K.dayTradesLine(d); });
     // закрытые с прошлой даты позиции (TDM#775): в таблице их нет, строка рядом с колонкой «Изм. к вчера», пока она видна
-    const cp = cols().some(c => c.key === 'posDelta') ? K.prevClosedLine() : '', closedToPrev = cp ? '<span>' + cp + '</span>' : '';
+    const cp = cols().some(c => c.key === 'posDelta') ? K.prevClosedLine() : '', closedToPrev = cp ? '<span id="c3-closed">' + cp + '</span>' : '';
     sub.innerHTML = '<span><b style="color:var(--fg)">' + L.length + '</b> позиций</span><span id="c3-dt">' + K.dayTradesLine(dt) + '</span>' + closedToPrev + lg + flt + '<span class="sp" style="flex:1"></span>' +
       (st.sort.length ? '<span>сортировка: ' + st.sort.map(([k, d]) => esc(C[k].label) + (d > 0 ? ' ▲' : ' ▼')).join(', ') + ((GROUPS[st.grouping] || []).length ? ' — и группы' + (C[st.sort[0][0]].sum ? ' (по сумме)' : '') : '') + '</span><a data-a="unsort">✕ сортировка по умолчанию</a>'
         : '<span>сортировка по умолчанию: валюта → эмитент → срок до оферты; щелчок по столбцу — сортировка' + ((GROUPS[st.grouping] || []).length ? ' (и групп)' : '') + ', ⏷ — фильтр</span>') +
@@ -504,6 +504,7 @@ body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
     } else if (e.key === 'Enter' && st.sel) { K.card(st.sel); e.preventDefault(); }
   });
   K.onFilter(render);
+  K.onAlias(() => { const closed = document.getElementById('c3-closed'); if (closed) closed.innerHTML = K.prevClosedLine(); });
   K.on('alias', () => { if (st.sel) showCard(st.sel); });  // новое имя бумаги — в карточке справа
   K.on('theme', render);
   K.on('colfmt', render);  // формат чисел колонки (TDM#789) сменили здесь или на другом экране: знаки и единицы — сразу

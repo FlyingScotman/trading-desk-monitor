@@ -113,7 +113,7 @@ def origins(con, run_id: int, block: dict[str, Any] | None, *, with_cash: bool =
             if r["book_id"] in books}
     pids = sorted({x["position_id"] for x in stored if x.get("position_id") and x.get("book_id") in books})
     facts = {r["position_id"]: r for r in _q(
-        con, "SELECT position_id, secid, fact->>'name' AS name, fact->>'instr_type' AS instr_type,"
+        con, "SELECT position_id, secid, fact->>'name' AS name, fact->>'isin' AS isin, fact->>'instr_type' AS instr_type,"
         " fact->>'asset_class' AS asset_class, fact->>'maturity' AS maturity FROM run_position"
         " WHERE run_id = %s AND position_id = ANY(%s)", (run_id, pids))} if pids else {}
     cash_rows, cash_units = _cash(con, on, known_at) if with_cash and any(_kind(x) == "cash" for x in stored) \
@@ -133,7 +133,7 @@ def origins(con, run_id: int, block: dict[str, Any] | None, *, with_cash: bool =
                         "note": x.get("note") or ""}
                 if kind in ("position", "liability") and x.get("position_id") in facts:
                     f = facts[x["position_id"]]
-                    item.update(name=f["name"], instr_type=f["instr_type"], asset_class=f["asset_class"],
+                    item.update(name=f["name"], isin=f["isin"], instr_type=f["instr_type"], asset_class=f["asset_class"],
                                 maturity=f["maturity"], secid=f["secid"] or None)
                 if kind == "position":
                     item["set"] = sets.get(b)

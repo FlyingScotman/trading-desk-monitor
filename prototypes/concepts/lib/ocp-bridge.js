@@ -188,7 +188,8 @@
 
   function create(K) {
     const { f, esc } = K;
-    const charts = [], requests = new Map();
+    const charts = [], requests = new Map(), repaintItems = [];
+    K.onAlias(() => repaintItems.forEach(draw => draw()));
     let token = 0, currency = null;
     const get = (path, params) => {
       const url = '../api/v1/history/ocp/bridge' + path + '?' + new URLSearchParams(
@@ -208,7 +209,7 @@
       return requests.get(url);
     };
     const releaseCharts = () => charts.splice(0).forEach(chart => chart.dispose());
-    const dispose = () => { token++; releaseCharts(); };
+    const dispose = () => { token++; releaseCharts(); repaintItems.length = 0; };
     const n = x => x == null ? '—' : f.n(x, 2);
     const mv = x => x == null ? '—' : f.s(x / 1e6, 3);
     const date = x => x ? f.date(x) : '—';
@@ -219,7 +220,8 @@
         '<tr>' + row.map(cell => '<td>' + cell + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>';
 
     function position(x) {
-      const name = esc(x.name || x.secid || x.position_id || x.component || x.key || 'Номинал отчёта ОВП');
+      K.aliasRow(x);
+      const name = K.nameCell(x, x.name || x.secid || x.position_id || x.component || x.key || 'Номинал отчёта ОВП');
       const pid = x.position_id && x.kind !== 'line' ? '<a href="' + esc(positionHref(x)) + '">' + name + '</a>' : name;
       if (x.kind === 'bond') return [pid, itemDate(x), esc(x.ccy || ''),
         'Количество ' + n(x.q1) + ' → ' + n(x.q2) + '<br>Чистая цена, % ' + n(x.price1) + ' → ' + n(x.price2) +
@@ -315,18 +317,22 @@
           return (kind === 'transition' ? ds.map(drift).join('') : '') +
             (visible.length ? table(heads, visible.map(fmt)) : '<p class="mut">Нет сохранённых вкладов в этом разделе.</p>');
         };
+        let visibleItems = items;
+        const paint = target => { target.querySelector('[data-ocpb-items]').innerHTML = render(visibleItems); };
         return { kind, html: detail(title, '<div data-ocpb-items="' + kind + '">' + render(items) + '</div>' +
           (unseen.length ? '<button type="button" class="k-chip">Показать все вклады</button>' : ''), 'data-ocpb-detail="' + kind + '"'),
-        expand: async target => {
+        paint, expand: async target => {
           const all = await Promise.all(unseen.map(async factor => {
             return [factor, await loadItems(doc, row.key, factor)];
           }));
-          target.querySelector('[data-ocpb-items]').innerHTML = render({ ...items, ...Object.fromEntries(all) });
+          visibleItems = { ...items, ...Object.fromEntries(all) };
+          paint(target);
         } };
       });
     }
 
     function books(target, state, doc, options) {
+      repaintItems.length = 0;
       const fs = order(state.rows.flatMap(x => Object.keys(x.factors)));
       const titleOf = r => r.book ? doc.books?.[r.book]?.name || options.bookName(r.book) : r.entity + ' · часть отчёта ОВП';
       const rows = state.rows.slice().sort((a, b) => titleOf(a).localeCompare(titleOf(b), 'ru') || a.ccy.localeCompare(b.ccy));
@@ -357,6 +363,7 @@
             blocks.map(x => x.html).join('');
           for (const block of blocks) {
             const node = td.querySelector('[data-ocpb-detail="' + block.kind + '"]'), more = node.querySelector('button');
+            repaintItems.push(() => block.paint(node));
             if (!more) continue;
             more.onclick = async () => {
               more.disabled = true;

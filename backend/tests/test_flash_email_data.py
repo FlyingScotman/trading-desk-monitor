@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from test_alias import put
 from test_series_cache_736 import add_run, scaled
 
 from desk import autopilot, store
@@ -22,6 +23,7 @@ from desk.publish import funding_run, summary
 DAY, PREV = date(2026, 10, 15), date(2026, 10, 14)
 AT = datetime(2026, 10, 15, 14, 45, tzinfo=UTC)
 PATH = "/api/v1/reports/flash-email/preview"
+MOVER_ISIN = "XS0000000001"
 
 
 def _seed_run(con, on=DAY, prev=PREV, *, cut="eod_final", lineage=None):
@@ -41,6 +43,8 @@ def _position(con, run_id, pid, book, pnl, *, price=101.12345, spread=102.111, n
     fact = {"name": name or f"Инструмент {pid}", "issuer": "Эмитент А", "instr_type": "BOND",
             "instrument_id": f"BOND-{pid}", "ccy": "RUB", "spread_curve": "RUB OFZ",
             "price": price, "spread_bp": spread}
+    if pid in ("UP", "DOWN"):
+        fact["isin"] = MOVER_ISIN
     con.execute("INSERT INTO run_position (run_id, position_id, ord, book_id, secid, quantity, fact, pnl)"
                 " VALUES (%s, %s, 1, %s, %s, 1, %s, %s)",
                 (run_id, pid, book, f"BOND-{pid}", Jsonb(fact), Jsonb(pnl) if pnl is not None else None))
@@ -170,6 +174,21 @@ def test_top_order_threshold_and_prices_use_only_the_previous_close(store_url, r
     assert "ΔZ —" in flash_render.text(data)
     assert data["period_separate"] == {"mtd": True, "ytd": True}
     assert any("не вошёл в MTD" in w for w in data["warnings"])
+
+
+def test_top_movers_use_the_alias_in_force(store_url, report_runs):
+    rid, _ = report_runs
+    before = _read(store_url, rid)["top"]
+    with _client(store_url) as client:
+        assert put(client, MOVER_ISIN, "Пример своего названия").json()["changed"]
+        response = client.post(PATH, json={"run_id": rid, "draft": {"top_n": 5}})
+        assert response.status_code == 200
+        aliased = response.json()
+        for movers in ("gainers", "losers"):
+            assert aliased["data"]["top"][movers][0]["name"] == "Пример своего названия"
+        assert "Пример своего названия" in aliased["html"]
+        assert put(client, MOVER_ISIN, None).json()["changed"]
+        assert _read(store_url, rid)["top"] == before
 
 
 def test_partial_and_absent_funding_and_absent_previous_market(store_url, report_runs):

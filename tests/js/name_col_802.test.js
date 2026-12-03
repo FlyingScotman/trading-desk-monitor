@@ -1,4 +1,4 @@
-// TDM#802: колонка «Имя» таблиц позиций — короткое имя бумаги (своё по ISIN ?? биржевое), где его нет — обычное название (алиас ?? биржевое).
+// TDM#802, #663: «Имя» показывает своё короткое, алиас, биржевое короткое или биржевое полное, в этом порядке.
 // Сортировка, поиск и CSV — по показанному тексту; у короткого имени подсказка — полное название; имя изменили — ячейка следует за ним.
 //   node tests/js/name_col_802.test.js
 'use strict';
@@ -49,7 +49,7 @@ const withExch = D => { D.positions.forEach(d => { if (d.isin === ISIN) d.extra 
 const FULL = 'ОФЗ-ПД 26242 с постоянным купонным доходом';
 const withFull = D => { withExch(D); D.positions.forEach(d => { if (d.isin === ISIN) d.name = FULL; }); };
 
-t('значение: короткое имя, иначе название; своё короткое — поверх биржевого; алиас — название', () => {
+t('приоритет: своё короткое → алиас → биржевое короткое → биржевое полное', () => {
   const { M, K } = load({ real: true, mutate: withFull });
   const col = K.posCols.nameShort;
   assert.strictEqual(col.label, 'Имя'); assert.strictEqual(col.key, 'nameShort');
@@ -64,32 +64,40 @@ t('значение: короткое имя, иначе название; св�
   assert.strictEqual(der.shortName, null); assert.strictEqual(col.val(der), der.name); assert.ok(der.name);
   const q = M.positions.find(x => x.isin && !x.exchShort);
   assert.ok(q, 'бумага с ISIN без биржевого короткого имени'); assert.strictEqual(col.val(q), q.name);
-  // алиас меняет «обычное название», не короткое имя
   K.setAlias(q.isin, 'Моё полное');
   assert.strictEqual(q.name, 'Моё полное'); assert.strictEqual(col.val(q), 'Моё полное');
   K.setAlias(ISIN, 'Алиас полный');
-  assert.strictEqual(col.val(p), 'ОФЗ 26242', 'короткое имя есть — алиас не показан');
+  assert.strictEqual(col.val(p), 'Алиас полный');
+  assert.strictEqual(K.shownNameTip(p), 'Алиас полный\nбиржевое имя: ' + FULL);
+  K.setShort(ISIN, 'Моя 29');
+  assert.strictEqual(col.val(p), 'Моя 29');
+  K.setShort(ISIN, null);
+  assert.strictEqual(col.val(p), 'Алиас полный');
+  K.setAlias(ISIN, null);
+  assert.strictEqual(col.val(p), 'ОФЗ 26242');
+  K.setAlias(q.isin, null);
+  assert.strictEqual(col.val(q), q.exchName);
   assert.strictEqual(K.shownName(null), ''); assert.strictEqual(K.shownName({ shortName: '', name: 'N' }), 'N');
 });
 
-t('ячейка: у короткого имени подсказка — полное название (и биржевое короткое при своём); без короткого — текст без подсказки; экранирование; data-pi', () => {
+t('ячейка: полный текст в подсказке, исходное имя при алиасе, экранирование и data-pi', () => {
   const { M, K } = load({ real: true, mutate: withFull });
   const p = M.positions.find(x => x.isin === ISIN), col = K.posCols.nameShort;
   let html = col.fmt(col.val(p), p);
-  assert.ok(html.startsWith('<span data-pi="' + p.id + '" title="полное название: '), html);
+  assert.ok(html.startsWith('<span class="k-shown-name" data-pi="' + p.id + '" title="ОФЗ 26242\nполное название: '), html);
   assert.strictEqual(p.name, FULL);
   assert.ok(html.includes('>ОФЗ 26242</span>') && html.includes('полное название: ' + FULL + '"') && !html.includes('биржевое короткое имя'), html);
   K.setShort(ISIN, 'Моя <29>');
   html = col.fmt(col.val(p), p);
   assert.ok(html.includes('Моя &lt;29&gt;') && !html.includes('<29>') && html.includes('биржевое короткое имя: ОФЗ 26242'), html);
   const same = M.positions.find(x => x.isin === ISIN2);
-  assert.strictEqual(col.fmt(col.val(same), same), '<span data-pi="' + same.id + '">ОФЗ 26239</span>', 'короткое равно названию — подсказки нет');
+  assert.strictEqual(col.fmt(col.val(same), same), '<span class="k-shown-name" data-pi="' + same.id + '" title="ОФЗ 26239">ОФЗ 26239</span>');
   const q = M.positions.find(x => x.isin && !x.exchShort);
-  assert.strictEqual(col.fmt(col.val(q), q), '<span data-pi="' + q.id + '">' + q.name.replace(/&/g, '&amp;') + '</span>', 'название — без подсказки: она была бы им же');
+  assert.ok(col.fmt(col.val(q), q).includes('title="' + K.esc(q.name) + '">' + K.esc(q.name) + '</span>'));
   assert.strictEqual(K.shownNameCell({ id: 'x', shortName: null, name: null }, ''), '<span class="mut3">—</span>');
   const der = M.positions.find(x => !x.isin);
   assert.ok(!/data-pi/.test(col.fmt(col.val(der), der)), 'строка без ISIN — без пометки');
-  assert.strictEqual(K.shownNameTip({ shortName: 'А', name: 'А' }), '', 'короткое равно названию — подсказки нет');
+  assert.strictEqual(K.shownNameTip({ exchShort: 'А', name: 'А' }), 'А');
 });
 
 t('таблица: сортировка, поиск и CSV — по показанному тексту', () => {
@@ -131,7 +139,7 @@ t('демо: колонка работает и на данных демо', () 
   const { M, K } = load();
   const col = K.posCols.nameShort;
   const p = M.positions.find(x => x.isin === 'RU000A105RL4');
-  assert.strictEqual(col.val(p), 'Россия-43'); assert.ok(K.shownNameTip(p).startsWith('полное название: '));
+  assert.strictEqual(col.val(p), p.shortOwn); assert.ok(K.shownNameTip(p).includes(p.alias));
   const der = M.positions.find(x => !x.isin); assert.strictEqual(col.val(der), der.name);
 });
 

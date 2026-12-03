@@ -387,6 +387,8 @@
   };
   // запрос уходит сразу, пока сервер ждёт нас, а подставляются алиасы по приходу (после сборки позиций ниже)
   M.aliases = {};
+  const aliasEdits = new Set();
+  M.noteAliasEdit = isin => aliasEdits.add(isin);
   const aliasReq = getJson('../api/v1/instruments/aliases');
   async function aliasCall(method, path, body) {
     try {
@@ -669,16 +671,26 @@
   // алиасы по приходу ответа (TDM#629): имя, поиск; страницы перерисует kit.js по событию (p.name читают при каждой отрисовке)
   M.applyAliases = list => {
     let n = 0;
-    (list || []).forEach(a => { if (a && a.isin && a.alias) { M.aliases[a.isin] = { alias: a.alias, changedBy: a.changed_by, changedAt: a.changed_at }; n++; } });
+    (list || []).forEach(a => {
+      if (!a?.isin || !a.alias || aliasEdits.has(a.isin)) return;
+      M.aliases[a.isin] = { alias: a.alias, changedBy: a.changed_by, changedAt: a.changed_at };
+      n++;
+    });
     if (!n) return false;
     positions.forEach(p => {
       const a = p.isin && M.aliases[p.isin];
       if (a) { p.alias = a.alias; p.name = a.alias; p.searchText = M.searchPrefix(p) + p.searchBase; }
     });
-    if (calCache && calCache.renameCal) calCache.renameCal();
     return true;
   };
-  M.aliasesReady = aliasReq.then(r => { failed('алиасы бумаг', r); if (r.body && M.applyAliases(r.body.aliases)) emit({ name: 'aliases' }); return r; });
+  M.aliasesReady = aliasReq.then(r => {
+    // Успешная правка в карточке свежее ответа на запрос, отправленный при открытии страницы.
+    M.noteAliasEdit = null;
+    failed('алиасы бумаг', r);
+    if (r.body && M.applyAliases(r.body.aliases)) emit({ name: 'aliases' });
+    aliasEdits.clear();
+    return r;
+  });
   // свои короткие имена по приходу ответа: поле, поиск; таблицы меняет K.patchNames (событие 'shortNames' → kit.js)
   M.applyShortNames = list => {
     let n = 0;
@@ -757,7 +769,7 @@
   // прогон предыдущего закрытия (TDM#775): { runId, date, closed: [{ positionId, book, ccy, name, notional }] } — позиции, которые
   // были в нём и которых нет в прогоне; null — прогона предыдущей даты нет (колонка «Изм. к вчера» пуста)
   M.prevRun = X.prevRun && typeof X.prevRun === 'object' && typeof X.prevRun.date === 'string' && X.prevRun.date.length >= 10 ? { runId: X.prevRun.runId, date: X.prevRun.date,
-    closed: (Array.isArray(X.prevRun.closed) ? X.prevRun.closed : []).filter(isObj).map(c => ({ positionId: String(c.positionId), book: c.book || null, ccy: c.ccy || null, portfolio: c.portfolio || null, name: c.name || String(c.positionId), notional: num(c.notional) })) } : null;
+    closed: (Array.isArray(X.prevRun.closed) ? X.prevRun.closed : []).filter(isObj).map(c => ({ positionId: String(c.positionId), book: c.book || null, ccy: c.ccy || null, portfolio: c.portfolio || null, name: c.name || String(c.positionId), isin: c.isin || null, notional: num(c.notional) })) } : null;
   const n = M.histDates.length;
   const series = (src, keys, today, nullable = []) => { const o = {}; keys.forEach(k => { o[k] = (src && src[k]) ? src[k].map(v => v == null ? null : +v) : new Array(n).fill(nullable.includes(k) ? null : 0); if (!src && today) o[k][n - 1] = today(k); }); return o; };
   const sumBy = (f) => positions.reduce((s, p) => s + (f(p) || 0), 0);
@@ -996,8 +1008,10 @@
     const held = new Set(c.held || []), k = RUB_K(), F = c.fields;
     const rows = (key, conv) => (c[key] || []).map(r => { const o = {}; F[key].forEach((f, i) => o[f] = r[i]); if (conv) conv(o); return o; });
     const posBySec = {}; D.positions.forEach(p => { if (p.instrumentId) posBySec[p.instrumentId] = p.id; });
-    // алиас бумаги в портфеле (R33); имя хаба помнится в name0: алиасы могут прийти позже календаря (M.applyAliases → renameCal)
-    const named = o => { if (o.name0 === undefined) o.name0 = o.name; const p = o.pos && M.pos[o.pos]; o.name = p && p.alias && o.name0 ? p.alias : o.name0; };
+    const named = o => {
+      o.isin = o.isin || M.pos[o.pos]?.isin || null;
+      window.KIT.aliasRow(o);
+    };
     return {
       source: 'real', staticDate: c.staticDate, asOf: c.asOf, horizonEnd: c.horizonEnd, bigRub: c.bigRub * k,
       types: c.types.map(id => ({ id, label: c.typeLabels[id] || id })), ccys: c.ccys || [], coverage: c.coverage || {},
@@ -1007,7 +1021,7 @@
       fx: rows('fx'), fxIssuers: rows('fxIssuers'),
       fxEvents: rows('fxEvents', o => { o.held = held.has(o.secid); o.pos = posBySec[o.secid] || null; named(o); }),
       notes: ['календарь рынка — по статике хаба на ' + c.staticDate + ': купоны (ещё не объявленные — по последнему, «прогноз»), амортизации, погашения и оферты всех выпусков × объём выпуска MOEX'],
-      renameCal() { this.rubBig.forEach(named); this.fxEvents.forEach(named); },  // алиасы пришли после календаря
+      renameCal() { this.rubBig.forEach(named); this.fxEvents.forEach(named); },
       flows(q) {  // строки за ячейкой: {market, from, to, type, kind, ccy, sector, big, issuer, secid}
         const qs = Object.entries(q || {}).filter(([, v]) => v != null && v !== false && v !== '').map(([a, v]) => a + '=' + encodeURIComponent(v)).join('&');
         return getJson('../api/v1/calendar/market?' + runQ + '&' + qs).then(r => {

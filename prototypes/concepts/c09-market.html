@@ -135,7 +135,7 @@ table.sp td:first-child, table.sp th:first-child { text-align: left; }
         trigger: 'item', formatter: pp => {
           if (pp.seriesName === 'наши') { const p = L[pp.data.i]; return '<b>' + esc(p.name) + '</b> · ' + esc(K.ratingText(p.rating, p.ratingInfo)) + '<br>' + esc(p.couponFmt) + ' · ' + (p.event.date ? ({ put: 'пут', call: 'колл', mat: 'погаш.' }[p.event.kind]) + ' ' + f.date(p.event.date) : 'даты события нет') + '<br>дох. ' + f.pct(p.ytm) + ' · G ' + f.bp(p.gspread) + ' · ' + p.spreadName + ' ' + f.bp(p.zspread) + ' б.п.<br>Z к КБД ' + f.bp(p.zKbd) + ' · Z к RUONIA ' + f.bp(p.zRuonia) + ' б.п.<br>MV ' + f.mn(p.mv, 0) + ' mm ₽ · DV01 ' + f.dv(p.dv01) + '<br><span style="opacity:.6">щелчок — карточка</span>'; }
           const b = pp.data.b; if (!b) return '';
-          return '<b>' + esc(b.name) + '</b><br>' + esc(b.sector) + ' · ' + esc(K.ratingText(b.rating, b.ratingInfo)) + (b.flt ? ' · флоатер' : '') + '<br>дох. ' + f.pct(b.ytm) + ' · G ' + f.bp(b.spread) + ' б.п. · срок ' + f.yrs(b.tenor) + '<br>объём ' + f.bn(b.size, 1) + ' bn' + (b.yieldNote ? '<br>' + esc(b.yieldNote) : '');
+          return K.nameTooltip(b) + '<br>' + esc(b.sector) + ' · ' + esc(K.ratingText(b.rating, b.ratingInfo)) + (b.flt ? ' · флоатер' : '') + '<br>дох. ' + f.pct(b.ytm) + ' · G ' + f.bp(b.spread) + ' б.п. · срок ' + f.yrs(b.tenor) + '<br>объём ' + f.bn(b.size, 1) + ' bn' + (b.yieldNote ? '<br>' + esc(b.yieldNote) : '');
         },
       },
       xAxis: { type: 'value', name: S.x === 'dur' ? 'дюрация, лет' : 'срок до оферты/погашения, лет', nameLocation: 'middle', nameGap: 24, min: 0, max: v => Math.min(16, Math.ceil(v.max)) },
@@ -155,7 +155,7 @@ table.sp td:first-child, table.sp th:first-child { text-align: left; }
     const cid = M.curves.find(c => c.ccy === S.fx).id;
     return {
       grid: { left: 8, right: 16, top: 36, bottom: 28, containLabel: true }, legend: { top: 2, right: 10, data: ['рынок', 'наши', M.curve[cid].short] },
-      tooltip: { formatter: pp => { if (pp.seriesName === 'наши') { const p = fxL[pp.data.i]; return '<b>' + esc(p.name) + '</b><br>дох. ' + f.pct(p.ytm) + ' · Z ' + f.bp(p.zspread) + ' б.п.<br>MV ' + f.mn(p.mv, 0) + ' mm ₽<br><span style="opacity:.6">щелчок — карточка</span>'; } const b = pp.data.b; return b ? '<b>' + esc(b.name) + '</b><br>' + esc(b.rating) + ' · купон ' + f.pct(b.cpn) + ' ' + b.freq + '<br>дох. ' + f.pct(b.ytm) + ' · ' + (b.put ? 'пут ' + f.date(b.put) : 'погаш. ' + f.date(b.maturity)) + '<br>в обращении ' + f.mn(b.outstanding, 0) + ' mm ' + b.ccy + (b.held ? '<br><b>в портфеле</b>' : '') + (b.yieldNote ? '<br>' + esc(b.yieldNote) : '') : ''; } },
+      tooltip: { formatter: pp => { if (pp.seriesName === 'наши') { const p = fxL[pp.data.i]; return '<b>' + esc(p.name) + '</b><br>дох. ' + f.pct(p.ytm) + ' · Z ' + f.bp(p.zspread) + ' б.п.<br>MV ' + f.mn(p.mv, 0) + ' mm ₽<br><span style="opacity:.6">щелчок — карточка</span>'; } const b = pp.data.b; return b ? K.nameTooltip(b) + '<br>' + esc(b.rating) + ' · купон ' + f.pct(b.cpn) + ' ' + b.freq + '<br>дох. ' + f.pct(b.ytm) + ' · ' + (b.put ? 'пут ' + f.date(b.put) : 'погаш. ' + f.date(b.maturity)) + '<br>в обращении ' + f.mn(b.outstanding, 0) + ' mm ' + b.ccy + (b.held ? '<br><b>в портфеле</b>' : '') + (b.yieldNote ? '<br>' + esc(b.yieldNote) : '') : ''; } },
       xAxis: { type: 'value', name: 'срок, лет', nameLocation: 'middle', nameGap: 22, min: 0 }, yAxis: { type: 'value', name: 'дох., %', nameTextStyle: { align: 'left' }, scale: true },
       series: [
         { name: 'рынок', type: 'scatter', data: fxU.map(b => ({ value: [b.tenor, b.ytm], b, symbolSize: 5 + Math.sqrt(b.outstanding / (S.fx === 'CNY' ? 2e10 : 1.5e9)) * 9, itemStyle: { color: K.issuerColor(b.issuer), opacity: 0.75 } })), label: { show: true, position: 'right', fontSize: 9, color: K.css('--fg-3'), formatter: pp => pp.data.b.issuerName.split(' ')[0] }, labelLayout: { hideOverlap: true } },
@@ -219,10 +219,10 @@ table.sp td:first-child, table.sp th:first-child { text-align: left; }
     const k = K.marketHistoryIndex(MH, per);
     return M.universeRub.filter(b => b.value && MH.bonds[b.id] && (MH.bonds[b.id].y[k] != null || b.yieldNote))
       .sort((a, b) => b.value - a.value).slice(0, 60)
-      .map(b => ({ name: b.name, rating: b.rating, sector: b.sector, ytm: b.yieldSource === 'core' ? b.ytm : b.ytmMoex, yieldNote: b.yieldNote, spread: b.spread, chgBp: MH.bonds[b.id].y[k], chgPx: MH.bonds[b.id].p[k], vol: b.value }));
+      .map(b => ({ id: b.id, isin: b.isin, name: b.name, exchName: b.exchName, alias: b.alias, fullName: b.fullName, rating: b.rating, sector: b.sector, ytm: b.yieldSource === 'core' ? b.ytm : b.ytmMoex, yieldNote: b.yieldNote, spread: b.spread, chgBp: MH.bonds[b.id].y[k], chgPx: MH.bonds[b.id].p[k], vol: b.value }));
   };
   // дефолтный или дистрессный выпуск (#111): пометка вместо доходности, изменение не число и не входит в шкалу
-  const movRows = () => movers().map((b, i) => Object.assign({ id: 'm' + i, searchText: (b.name + ' ' + b.sector + ' ' + b.rating).toLowerCase(), dist: K.distress(b) }, b));
+  const movRows = () => movers().map((b, i) => Object.assign({ id: 'm' + i, searchText: [b.name, b.exchName, b.fullName, b.isin, b.id, b.sector, b.rating].join(' ').toLowerCase(), dist: K.distress(b) }, b));
   const movMax = rows => Math.max(1, ...rows.filter(b => !b.dist && b.chgBp != null).map(b => Math.abs(b.chgBp)));
   let mov = movRows();
   let mxChg = movMax(mov);
@@ -237,7 +237,7 @@ table.sp td:first-child, table.sp th:first-child { text-align: left; }
   const movT = K.table(document.getElementById('movers'), { viewKey: 'c09-movers',
     rowsFn: () => mov, autoFilter: false, footer: false, sort: [['chgBp', -1]], maxHeight: '420px', onRow: () => { },
     columns: [
-      { key: 'name', label: 'Выпуск' }, { key: 'sector', label: 'Сектор', fmt: v => '<span class="mut">' + esc(v) + '</span>' }, { key: 'rating', label: 'Рейтинг', fmt: v => '<b style="color:' + (RB.find(x => x[0] === rbOf(v)) || RB[4])[2] + '">●</b> ' + esc(v) },
+      { key: 'name', label: 'Выпуск', fmt: (v, r) => K.nameCell(r, v) }, { key: 'sector', label: 'Сектор', fmt: v => '<span class="mut">' + esc(v) + '</span>' }, { key: 'rating', label: 'Рейтинг', fmt: v => '<b style="color:' + (RB.find(x => x[0] === rbOf(v)) || RB[4])[2] + '">●</b> ' + esc(v) },
       { key: 'ytm', label: 'Доходность', num: true, val: r => r.dist ? null : r.ytm, fmt: (v, r) => r.dist ? K.distressTag(r.dist) : K.hint(f.pct(v), r.yieldNote) },
       { key: 'chgBp', label: 'Изм., б.п.', num: true, val: r => r.dist ? null : r.chgBp, fmt: v => v == null ? '<span class="mut3">—</span>' : f.bps(v), style: v => v == null ? '' : K.heat(-v, mxChg), title: 'рост доходности — красный; дефолтные и дистрессные выпуски — без числа и вне шкалы' },
       { key: 'chgPx', label: 'Изм. цены', num: true, unit: 'п.п.', fmt: v => v == null ? '—' : f.s(v, 2), title: 'изменение чистой цены, п.п.' },
@@ -259,6 +259,7 @@ table.sp td:first-child, table.sp th:first-child { text-align: left; }
   K.curvesPanel(curves, { compare, chartId: 'curves', modeId: 'cCurve', initialMode: S.curve });
 
   K.onFilter(() => { ym.redraw(); fm.redraw(); });
+  K.onAlias(() => { mov = movRows(); movT.redraw(); ym.redraw(); fm.redraw(); });
   // формат отрицательных чисел (#153): блоки рынка от фильтра книг не зависят — перерисовать их отдельно
   K.on('numfmt', sprTab);  // движения и рыночные виджеты обновляют свой формат
   K.commands([

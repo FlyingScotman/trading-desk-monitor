@@ -76,6 +76,7 @@
       : K.TRADE_PROBLEMS.includes(r.intraday) ? '<span class="c20-tag bad" title="сделка по облигации должна была войти в позиции дня">' + esc(STATE[r.intraday] || r.intraday) + '</span>'
         : '<span class="mut3">' + esc(STATE[r.intraday] || r.intraday) + '</span>';
   }
+  const instrument = r => K.nameCell(K.aliasRow({ isin: r.isin, name: r.source_instrument_name || r.source_instrument_id }));
   const origin = r => r.origin ? esc(ORIGIN[r.origin] || r.origin) : '<span class="mut3">—</span>';
   const received = r => r.received_at ? esc(K.mskTime(r.received_at, true)) : '<span class="mut3">—</span>';
   const view = document.getElementById('view'), daysEl = document.getElementById('days');
@@ -166,13 +167,13 @@
     const tp = panel('Сделки ' + f.date(d.date), '<span class="c20-bar">' + (pos ? '<span class="k-chip on" id="pos" title="Сделки одной позиции (ссылка с экрана позиций)">позиция ' + esc(pos) + ' <span class="x">✕</span></span>' : '') + '<select class="k-input" id="book" title="Книга">' + opts + '</select><input class="k-input" id="q" placeholder="сделка, инструмент" value="' + esc(q) + '" style="min-width:160px"></span>');
     const ql = q.toLowerCase();
     const rows = scoped.filter(r => (!book || String(r.book_id) === book) && (!pos || (r.run_position_id || r.position_id) === pos) &&
-      (!ql || [r.trade_id, r.source_instrument_id, r.source_instrument_name, r.isin].some(x => x && String(x).toLowerCase().includes(ql))));
+      (!ql || [r.trade_id, r.source_instrument_id, r.source_instrument_name, r.isin, K.aliasOf(r.isin)].some(x => x && String(x).toLowerCase().includes(ql))));
     const s = d.summary;
     const sum = '<div class="c20-sum" style="padding:6px 12px">показано <b>' + rows.length + '</b><span>поздние проводки <b>' + rows.filter(r => r.late).length + '</b></span><span>с поправками <b>' + rows.filter(r => (r.trade_version || 0) > 1).length + '</b></span><span>книг <b>' + new Set(rows.map(r => r.book_id)).size + '</b></span>' +
       (s && s.trades !== rows.length ? '<span class="mut3">всего за дату: ' + s.trades + '</span>' : '') + '</div>';
     const body = rows.length ? '<table class="k-tbl" data-vk="c20-trades" data-title="Сделки дня"><thead><tr><th>Время</th><th>Книга</th><th>Сделка</th><th>Инструмент</th><th>Сторона</th><th class="n">Количество</th><th class="n">Цена</th><th class="n" title="' + esc(K.tradeMarkTitle()) + '">Цена оценки</th><th>Статус</th><th class="n">Версия</th><th>Позиции дня</th><th class="n" title="От цены сделки до оценки последнего прогона: покупка — выше цены, продажа — ниже оценки">PnL сделки</th><th title="Откуда пришёл файл со сделкой и когда монитор её получил (по Москве)">Источник · получена</th></tr></thead><tbody>' +
       rows.map(r => '<tr class="' + (r.status === 'cancelled' ? 'cx' : '') + '"' + (r.src ? ' title="Строка отчёта ' + esc(r.src) + '"' : '') + '><td>' + time(r) + '</td><td>' + esc(r.book_id) + '</td><td class="mono">' + esc(r.trade_id) + '</td>' +
-        '<td>' + esc(r.source_instrument_name || r.source_instrument_id) + (r.source_instrument_name ? ' <span class="mut3 mono">' + esc(r.source_instrument_id) + '</span>' : '') + (r.asset_class && r.asset_class !== 'bond' ? ' <span class="mut3">' + esc(r.asset_class) + '</span>' : '') + '</td>' +
+        '<td>' + instrument(r) + (r.source_instrument_name ? ' <span class="mut3 mono">' + esc(r.source_instrument_id) + '</span>' : '') + (r.asset_class && r.asset_class !== 'bond' ? ' <span class="mut3">' + esc(r.asset_class) + '</span>' : '') + '</td>' +
         '<td>' + esc(SIDE[r.side] || r.side) + '</td><td class="n">' + size(r) + '</td><td class="n">' + price(r) + '</td><td class="n">' + mark(r) + '</td>' +
         '<td class="st">' + esc(STATUS[r.status] || r.status) + '</td><td class="n">' + (r.trade_version == null ? '<span class="mut3">—</span>' : esc(String(r.trade_version))) + '</td><td>' + inBook(r) + '</td><td class="n">' + tradePnl(r) + '</td>' +
         '<td class="mut">' + origin(r) + ' <span class="mut3">· ' + received(r) + '</span></td></tr>').join('') + '</tbody></table>'
@@ -218,7 +219,21 @@
   }
 
   K.on('numfmt', () => { if (doc && (!on || doc.date === on) && view.querySelector('.k-grid')) render(); });
-  K.onFilter(() => { if (doc && view.querySelector('.k-grid')) render(); });
+  K.onFilter(e => { if (!e?.names && doc && view.querySelector('.k-grid')) render(); });
+  K.onAlias(() => {
+    if (!doc || !view.querySelector('.k-grid')) return;
+    const search = document.getElementById('q');
+    const focused = document.activeElement === search, start = search.selectionStart, end = search.selectionEnd;
+    render();
+    if (focused) { const field = document.getElementById('q'); field.focus(); field.setSelectionRange(start, end); }
+  });
+  // Сделки доступны до первого прогона. Для них загружаем справочник с сервера и в этом режиме.
+  if (K.source === 'empty') {
+    getJSON('api/v1/instruments/aliases').then(result => {
+      for (const row of result.aliases || []) if (row.isin && row.alias) MOCK.aliases[row.isin] = row;
+      K.emit('alias');
+    }).catch(e => { if (!e.forbidden) K.dataError('Алиасы бумаг не загружены: ' + e.message); });
+  }
   load();
 })();
 </script>

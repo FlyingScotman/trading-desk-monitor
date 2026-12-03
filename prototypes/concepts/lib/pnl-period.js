@@ -223,7 +223,7 @@
     const ids = new Set(curves.map(c => c.id));
     positions.forEach(p => { const id = p.curve || ''; if (!ids.has(id)) { ids.add(id); curves.push({ id, name: id || NO_CURVE }); } });
     // split / coupon: some row of the selection has the split (per row, TDM#432)
-    return { period, days, positions, summary, buckets, curves, keys: period.keys || COMPONENTS.flatMap(c => c.parts || [c.key]),
+    return { period, days, positions, positionByRef: new Map(positions.map(p => [p.ref, p])), summary, buckets, curves, keys: period.keys || COMPONENTS.flatMap(c => c.parts || [c.key]),
       bucketAggs: bucketAggs(days, buckets), dates, axis: dayAxis(period, dates), split: anySplit(summary), coupon: anySplit(summary),
       curveName: id => (curves.find(c => c.id === id) || {}).name || id || NO_CURVE };
   }

@@ -934,7 +934,8 @@ def view(con: psycopg.Connection, on: date | None = None, book_id: str | None = 
 TOP = 5
 """The largest trades of the day the general screens list (``brief``)."""
 BRIEF_FIELDS = ("trade_id", "book_id", "position_id", "run_position_id", "trade_ts", "side", "asset_class",
-                "source_instrument_id", "source_instrument_name", "quantity", "face_amount_ccy", "amount_ccy", "ccy",
+                "source_instrument_id", "source_instrument_name", "isin", "quantity", "face_amount_ccy", "amount_ccy",
+                "ccy",
                 "price_pct", "intraday", "pnl_rub", "pnl_flag", "origin", "received_at")
 
 
