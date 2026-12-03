@@ -539,7 +539,7 @@
   // заседания на год с inHorizon),
   // суммы в рублях — из рублёвых величин позиций, снятых здесь, до пересчёта в валюту отчёта (kit.js). Синтетика:
   // кэрри ≈ купон + pull + roll-down по кривой RUONIA, roll по спреду (spread=curve) — CS01 × сдвиг по кривой рейтинга;
-  // без прогноза — деривативы, валютные бумаги и пара бумаг с оценкой ниже точной; у одной книги фондирование
+  // без прогноза — сделки без горизонта, валютные бумаги и пара бумаг с оценкой ниже точной; у одной книги фондирование
   // не настроено (null); остатки ДС двух книг — строки без позиции. M.forwardCarryDemo(o) — o как CARRY.query,
   // o.funding = 'not_configured' — фондирование не настроено целиком ----------
   (function () {
@@ -572,9 +572,9 @@
           kind: window.INSTR && M.pos[b.id] ? window.INSTR.kindOf(M.pos[b.id]) : b.kind, quality: 'exact',
           dv01: b.dv01, cs01: b.cs01, notionalRub: b.notionalRub, fxRate: M.fx[b.ccy] || 1, inCcy: null,
           carry: null, coupon: null, pull: null, rolldown: null, funding: null, net: null, fundingState: 'funded', fundingSource: 'adapter',
-          fundingRate: null, fundingRuleId: null, fundingNote: null, spreadRoll: null, spreadRollBp: null, spreadCurve: null, carryMethod: null, code: null, detail: null };
+          fundingRate: null, fundingRuleId: null, fundingNote: null, spreadRoll: null, spreadRollBp: null, spreadCurve: null, carryMethod: null, received: null, code: null, detail: null };
         // кэрри
-        if (M.deal(b)) x.code = 'not_a_bond';
+        if (M.deal(b)) x.code = 'no_horizon';
         else if (b.ccy !== 'RUB') x.code = 'core_unsupported_product';
         else if (b.id === 'P013' || b.id === 'P047') { x.code = 'par_proxy'; x.quality = 'par_proxy'; }
         else if (b.id === 'P033') { x.code = 'base_mismatch'; x.detail = 'core\'s start PV differs from the run\'s'; }
@@ -657,7 +657,7 @@
       const notes = ['демо: суммы синтетические (купон, pull и roll-down по кривой RUONIA), той же формы, что ответ сервера',
         'кэрри = полное изменение стоимости при кривых, перенесённых в горизонт: полученные купоны + изменение грязной цены',
         'купоны флоатеров — прогноз по кривой прогона; путь КС влияет только на фондирование',
-        'без прогноза: оценки ниже точной, деривативы (кэрри свопов и РЕПО пока не подключено), валютные облигации',
+        'без прогноза в демо: оценки ниже точной, сделки без горизонта, валютные облигации',
         ks === 'flat' ? 'КС и индексы — на уровне даты прогона весь период' : 'КС по заседаниям ЦБ: шаг с даты вступления решения; RUONIA идёт за КС с сегодняшним спредом (допущение)',
         spread === 'curve' ? 'спред по кривой эмитентов того же рейтинга (spread=curve): roll по спреду = CS01 × сдвиг, входит в кэрри; ОФЗ и флоатеры — спред держится'
           : 'спред держится (spread=held): roll по спреду не считается',

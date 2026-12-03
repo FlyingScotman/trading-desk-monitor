@@ -46,6 +46,38 @@ async function open(browser, page, { D = JSON.parse(RUN), extras = { notes: [] }
 }
 const weekdays = (end, n) => { const out = []; const d = new Date(end + 'T00:00:00Z'); while (out.length < n) { if (d.getUTCDay() % 6) out.unshift(d.toISOString().slice(0, 10)); d.setUTCDate(d.getUTCDate() + 1); } return out; };
 
+test('C17 renders a derivative horizon and its cash flows', { skip: pw ? false : 'нет Playwright' }, async () => {
+  const browser = await pw.chromium.launch();
+  try {
+    const position = { positionId: 'fx-swap-test', bookId: 'TEST', kind: 'FX', ccy: 'RUB', quality: 'exact',
+      carryMethod: 'derivative', carry: 120000, received: 500000, funding: 0, fundingState: 'not_funded' };
+    const missing = { ...position, positionId: 'fx-no-horizon-test', carryMethod: null, carry: null,
+      received: null, code: 'no_horizon' };
+    const response = { horizonDate: '2027-01-15', days: 92, spread: 'curve', fundingStatus: 'computed',
+      positions: [position, missing] };
+    const { pg, ctx, errors } = await open(browser, 'c17-forward-carry.html', {
+      search: '?pos=' + position.positionId,
+      api: (u, route) => {
+        if (u.pathname !== '/api/v1/concepts/carry') return false;
+        json(route, response); return true;
+      },
+    });
+    try {
+      const coveredLabel = pg.locator('td.c17-why').getByText('сделка: кэрри ядра', { exact: true });
+      await coveredLabel.waitFor();
+      assert.match(await coveredLabel.getAttribute('title'), /Выплаты до горизонта: 500,000\.00 ₽/);
+      const missingLabel = pg.locator('td.c17-why').getByText('ядро не дало горизонт сделки', { exact: true });
+      await missingLabel.waitFor();
+      const missingRow = missingLabel.locator('xpath=ancestor::tr');
+      const carryColumn = await pg.locator('table.k-tbl th[data-k="carry"]').evaluate(th => th.cellIndex);
+      assert.strictEqual(await missingRow.locator('td').nth(carryColumn).innerText(), '—');
+      const panel = pg.locator('.c17-focus');
+      assert.match(await panel.innerText(), /Выплаты до горизонта\s+500,000\.00 ₽/);
+      assert.deepStrictEqual(errors, []);
+    } finally { await ctx.close(); }
+  } finally { await browser.close(); }
+});
+
 test('aliases that arrive after the page (TDM#629 re-review)', { skip: pw ? false : 'нет Playwright' }, async t => {
   const browser = await pw.chromium.launch();
   try {
