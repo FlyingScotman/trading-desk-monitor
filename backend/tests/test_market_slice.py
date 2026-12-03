@@ -8,10 +8,14 @@ from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from rub_fixed_income import RISK_BUCKETS, RISK_PILLARS
+from test_fx_input_pairs_729 import CNY_NODES, CNY_SWAPS, DATE, FIX, curves_of, group, intraday_cut, view
 
-from desk import store
+from desk import logic_version, store
 from desk.api import create_app
 from desk.api.app import db
+from desk.curves.fx import points_source_family
+from desk.marketdata.bundle import SnapshotDir
+from desk.orchestrator import prepare
 
 PATH = "/api/v1/history/market/slice"
 PRESETS = ["1D", "1W", "1M", "3M", "YTD"]
@@ -242,6 +246,29 @@ def test_comparison_notes_use_calculation_version_and_source_family(
     notes = r.json()["notes"]
     assert any("разные версии расчёта" in note for note in notes) == logic_changed
     assert any("смена points_source" in note for note in notes) == source_changed
+
+
+def test_cny_eod_and_intraday_with_synchronous_points_have_the_same_source(store_url, client):
+    ctx = prepare(SnapshotDir(FIX), DATE)
+    rows = [group("CNY", nodes=CNY_NODES[1:])]
+    _, _, eod = curves_of(ctx, view(ctx, rows, "eod_final"))
+    _, _, intraday = curves_of(ctx, view(ctx, rows, "intraday", mutate=intraday_cut))
+    cid = "CNY FX"
+    with store.connect(store_url) as con:
+        eod_id = insert_run(con, DATE, {"logic_version": logic_version(), "fx": {"curves": {cid: eod[cid]}}}, [cid])
+        intraday_id = insert_run(
+            con, DATE, {"logic_version": logic_version(), "fx": {"curves": {cid: intraday[cid]}}}, [cid],
+            cut="intraday", cut_ts=datetime.fromisoformat(f"{DATE}T16:00:00+00:00"),
+        )
+
+    r = client.get(PATH, params={"run_id": intraday_id, "vs": DATE})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["slots"]["asOf"]["runId"] == intraday_id and data["slots"]["vs"]["runId"] == eod_id
+    current, previous = (data["inputs"][slot][cid] for slot in ("asOf", "cmp"))
+    assert current["swaps"][0] == "anchor:TOD/TOM" and previous["swaps"][:2] == CNY_SWAPS
+    assert {points_source_family(info["points_source"]) for info in (current, previous)} == {"fx_input_pairs"}
+    assert data["notes"] == []
 
 
 def test_comparison_date_cannot_be_after_selected_run(client, history):
