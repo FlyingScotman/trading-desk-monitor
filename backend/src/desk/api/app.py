@@ -1588,6 +1588,7 @@ def create_app(store_url: str, static_dir: Path | None = None, app_dir: Path | N
     from .dataflow_routes import public as dataflow_router  # /api/v1/dataflow: C21 «Схема данных» (TDM#586)
     from .daystatus_routes import public as daystatus_router  # /api/v1/inbox, /inbox/days, /events (S7b, #25)
     from .diagnostics_routes import router as diagnostics_router
+    from .flash_email_routes import router as flash_email_router
     from .manual_md_routes import router as manual_md_router  # /api/v1/market-data/manual/cds (TDM#652)
     from .market_history import router as market_history_router  # /api/v1/history/market, /status (R24)
     from .market_slice import router as market_slice_router
@@ -1608,6 +1609,7 @@ def create_app(store_url: str, static_dir: Path | None = None, app_dir: Path | N
     app.include_router(acquisition_router, include_in_schema=False)
     app.include_router(adapter_services_router, include_in_schema=False)
     app.include_router(diagnostics_router, include_in_schema=False)
+    app.include_router(flash_email_router, include_in_schema=False)
     app.include_router(server_router, include_in_schema=False)
     app.include_router(replay_router, include_in_schema=False)  # before daystatus: /inbox/replay is not a dataset
     app.include_router(daystatus_router, include_in_schema=False)

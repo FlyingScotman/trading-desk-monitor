@@ -153,6 +153,7 @@ from collections import deque
 from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as dtime
+from functools import lru_cache
 from itertools import islice
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -268,6 +269,28 @@ def latest_run(con: psycopg.Connection) -> dict[str, Any] | None:
     return {"run_id": str(rid), "as_of": d.isoformat(), "created_at": _iso(done), "run_type": rtype,
             "cut_type": cut, "cut_ts": _iso(cut_ts), "label": store.slice_label(d, cut, cut_ts, rtype, close),
             "pnl_basis": basis, "market_close": close}
+
+
+@lru_cache(maxsize=1)
+def _static_calendar(cache_dir: Path, sid: str) -> tuple:
+    try:
+        return StaticView(SnapshotDir(cache_dir).get(sid)).business_calendar("MOEX_STOCK")
+    except Exception as e:  # noqa: BLE001 - a calendar that cannot be read: weekdays
+        log.warning("autopilot: no calendar from static %s: %s", sid[:12], e)
+        return None, None, None
+
+
+def business_day(settings: Settings, d: date) -> bool:
+    """Use the newest cached static's settlement calendar, parsed once per static. Else use weekdays."""
+    cache_dir = Path(settings.snapshot_cache)
+    sd = SnapshotDir(cache_dir)
+    statics = sorted(((m.get("business_date") or "", sid) for sid in sd.ids()
+                      if (m := sd.manifest(sid) or {}).get("kind") == "static"), reverse=True)
+    if statics:
+        cal, vf, vt = _static_calendar(cache_dir, statics[0][1])
+        if cal is not None and vf <= d <= vt:
+            return bool(cal.is_business_day(d))
+    return d.weekday() < 5
 
 
 def in_trading_hours(now: datetime) -> bool:
@@ -410,7 +433,6 @@ class Autopilot:
         # (listed at, depth, [(hub date, its current snapshot id)] newest first)
         self._poll_slot: tuple | None = None   # (date, cut, slot) the hub was last asked for a cut of today in
         self._polled: dict[tuple, dict | None] = {}  # (date, cut) -> the hub's newest row of that cut, when asked
-        self._calendar: tuple | None = None    # (static id, BusinessCalendar | None, valid from, valid to)
         self._pruned_on: date | None = None    # the day the cache's old intraday bundles were last pruned
         self._interval = 60.0
         self._on = True
@@ -1351,23 +1373,7 @@ class Autopilot:
         return [f"{day} {scan.unmapped_text(u, limit=10)}"] if u.get("count") or u.get("error") else []
 
     def _business_day(self, settings: Settings, d: date) -> bool:
-        """``d`` is a business day of the settlement calendar of the newest cached static snapshot (parsed once per
-        static); Monday to Friday when there is none or it does not cover ``d``."""
-        sd = SnapshotDir(Path(settings.snapshot_cache))
-        statics = sorted(((m.get("business_date") or "", sid) for sid in sd.ids()
-                          if (m := sd.manifest(sid) or {}).get("kind") == "static"), reverse=True)
-        if statics:
-            sid = statics[0][1]
-            if self._calendar is None or self._calendar[0] != sid:
-                try:
-                    self._calendar = (sid, *StaticView(sd.get(sid)).business_calendar("MOEX_STOCK"))
-                except Exception as e:  # noqa: BLE001 - a calendar that cannot be read: weekdays
-                    log.warning("autopilot: no calendar from static %s: %s", sid[:12], e)
-                    self._calendar = (sid, None, None, None)
-            _, cal, vf, vt = self._calendar
-            if cal is not None and vf <= d <= vt:
-                return bool(cal.is_business_day(d))
-        return d.weekday() < 5
+        return business_day(settings, d)
 
     def _intraday(self, settings: Settings, con: psycopg.Connection, url: str | None,
                   ran: list[str]) -> tuple[str, str, dict[str, str]]:

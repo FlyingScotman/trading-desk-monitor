@@ -1,0 +1,1 @@
+"""Desk Monitor email reports."""
