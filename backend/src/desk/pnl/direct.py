@@ -323,6 +323,11 @@ HORIZON_CASH = "деньги окна ядра"
 NO_CURVE_MOVES = "нет кривых для разложения"
 
 
+def _curve_units(ctx: EodContext) -> dict[str, str]:
+    units = getattr(ctx, "curve_units", None)
+    return units() if callable(units) else {}
+
+
 def _rates_split(prev: EodContext, ctx: EodContext, pv: Any, total: float, fx: float, received: float,
                  memo: dict[str, Any], live: bool = True) -> tuple[dict[str, Any] | None, str | None]:
     """A derivative's carry, rolldown, linear rates and residual, or a reason the split is unavailable.
@@ -342,15 +347,15 @@ def _rates_split(prev: EodContext, ctx: EodContext, pv: Any, total: float, fx: f
     curves = memo["curves"]
     if curves is None and not cds:
         return None, NO_CURVE_MOVES
-    if "units" not in memo:
-        memo["units"] = prev.curve_units(), ctx.curve_units()
-    u0, u1 = memo["units"]
 
     def core_id(c: str) -> str | None:
         if cds:
             return pv.discount_curve_id
         if c in RATES_CURVES:
             return PUBLISHED_TO_CORE[c]
+        if "units" not in memo:
+            memo["units"] = _curve_units(prev), _curve_units(ctx)
+        u0, u1 = memo["units"]
         return c if u0.get(c) == u1.get(c) == "zero" else None
 
     terms: dict[str, dict[str, float]] = {}
