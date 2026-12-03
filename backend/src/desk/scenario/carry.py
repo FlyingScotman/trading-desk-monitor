@@ -1,9 +1,8 @@
 """Forward carry of a stored run (TDM#66, TDM#72): what each position earns to a horizon, its funding as a separate
 line (TDM#168), per position, book, entity, currency and instrument kind. «Кэрри» is the whole change of value as the
-day moves to the horizon with the curves carried there: the coupons received plus the change of the dirty price (the
-owner's answer of 26.10: how it splits into accrued and clean price is secondary). The screen shows one «Кэрри»
-column, then «Фондирование», then «Нетто» (their sum); ``coupon``, ``pull``, ``rolldown`` and ``spreadRoll`` stay in
-the API for attribution, ``carry`` their sum.
+day moves to the horizon with the curves carried there. The screen shows one «Кэрри» column, then «Фондирование»,
+then «Нетто» (their sum). The API also shows the attribution: ``coupon`` and ``pull`` for bonds, ``rolldown`` for
+bonds and derivatives, and ``spreadRoll`` for bonds with peer spread curves.
 
 **Spread** (``spread``): ``held`` (default), each bond's spread held; ``curve``, it rolls along the spread curve of its
 peers (its rating grade's median G-spread over tenor, ``spread_curve``) as it shortens: ``spreadRoll`` (CS01 x Δ, first
@@ -19,11 +18,16 @@ of core's ``carry_rub``: the clean price's drift on today's forwards at the held
 valued (quality ``exact`` / ``assumed``, with a secid) and the bonds on a price rung (``market_value`` /
 ``stale_price``: carried at that price, ``fallback.at_last_price``, TDM#383; ``model_price``: at the run's model price,
 its fact's ``price``, ``fallback.at_model_price``, TDM#441), whose start PV core reproduces within
-``exact.BASE_TOLERANCE_RUB``. Every other position has no forecast (null, never 0) and a ``code``: its quality (a
-par price, a report value, a model price without its price), core's refusal of a bond on a price rung, ``not_a_bond`` (a derivative: core's swap and REPO carry is not wired here yet),
-``base_mismatch``, or core's refusal (``core_<code>``). A bond whose last flow is paid by the horizon, which core does
+``exact.BASE_TOLERANCE_RUB``. Uncovered positions have a null forecast and a ``code``: their quality (a par price, a
+report value, a model price without its price), ``not_a_bond`` (missing security or quantity), ``base_mismatch`` or
+core's refusal (``core_<code>``). A bond whose last flow is paid by the horizon, which core does
 not carry, is carried as cash by the backend (``carryMethod`` ``redeemed``: what it receives to the horizon less its
 dirty value at the start; ``coupon`` the coupons received less the accrued bought, ``pull`` the rest, no roll-down).
+
+**Derivatives** (``derivative_carry``): replan the run's positions on its market for the requested horizon. A row absent
+from the plan or with a different start PV gets ``base_mismatch``. A valued row without a matching horizon gets
+``no_horizon``. Derivative carry is core's forward change in value plus roll-down with spot held at the run's rate.
+``received`` is the cash through the horizon in RUB, including expiring trades, without reinvestment.
 
 **Funding** (``forward_funding``): the funding engine (``rules.funding.compute_funding``) over the future period (run
 date, horizon] with the run's funding inputs as ``publish.funding_run`` reads them (the adapter's ``funding_rules`` in
@@ -43,12 +47,9 @@ DEC01's clean MV for TRADING, the adapter's ``funding_policy`` over all). Each p
   ``cbr_meetings``), ``steps`` bp per meeting in order, from its effective date (``rate_index.KeyRatePath``); RUONIA and
   the other RUB money-market indices follow the key rate with today's spread to it (an assumption, in ``notes``).
 
-**No rule from any source and the default rate off: funding status ``not_configured``** (``funding_run.configured``),
-every funding null (not 0) and no market rate put in its place. A problem of the engine (no rule for a line, an index without a value, no HTM lot) leaves that position's
-funding null with its reason.
-
-Not here (TDM#66 plan): the spread's roll to a sector curve (the spread is held), floaters repriced along the key-rate
-path (their coupons are the run's curve forecast; the path moves the funding only), the carry of swaps and REPO.
+**No rule from any source and the default rate off: funding status ``not_configured``** (``funding_run.configured``).
+Unknown funding is null with its reason. Covered derivatives have zero position funding (``not_funded``).
+The key-rate path affects funding. Floating cash flows use the run's curve forecast.
 """
 
 from __future__ import annotations
@@ -67,7 +68,7 @@ from psycopg.rows import tuple_row
 from rub_fixed_income.dates import add_months
 
 from .. import funding_settings, store
-from ..marketdata import fixing_history
+from ..marketdata import fixing_history, manual_cds
 from ..marketdata.adapter import OFZ_CLASSES, bond_currency
 from ..marketdata.bundle import SnapshotDir
 from ..marketdata.ratings import GRADES
@@ -76,6 +77,7 @@ from ..publish import funding_run as FR
 from ..rules import funding as F
 from ..rules.rate_index import HeldFx, HeldRates, KeyRatePath
 from ..rules.reference import funding_rules_from_reference
+from ..valuation import positions as pv1
 from . import spread_curve
 from .exact import BASE_TOLERANCE_RUB, REPRICED, _context
 
@@ -195,12 +197,13 @@ class PositionCarry:
     code: str | None = None
     detail: str = ""
     method: str | None = None
-    """``core`` or ``redeemed`` (``valuation.bonds.BondCarry.method``); None without a forecast."""
+    """``core`` or ``redeemed`` for bonds, ``derivative`` for trades, None without a forecast."""
     spread_roll: float | None = None
     """``spread=curve``: CS01 x ``spread_roll_bp``, in ``carry``; None when held (``spread_curve`` says why)."""
     spread_roll_bp: float | None = None
     spread_curve: str | None = None
     """The grade whose peer curve the spread rolled on, or why it is held (``spread_curve.HELD_REASONS``)."""
+    received: float | None = None
 
 
 def bond_carry(ctx: EodContext, rows: Sequence[Mapping[str, Any]], hdate: date) -> list[PositionCarry]:
@@ -236,6 +239,29 @@ def bond_carry(ctx: EodContext, rows: Sequence[Mapping[str, Any]], hdate: date) 
     return out
 
 
+def derivative_carry(bp: pv1.BookPlan, rows: Sequence[Mapping[str, Any]], carries: Sequence[PositionCarry],
+                     hdate: date) -> None:
+    """Fill secid-less rows from core's derivative horizon with spot held at the run's rate."""
+    for p, r in zip(carries, rows):
+        if p.code != "not_a_bond" or p.secid is not None:
+            continue
+        o = bp.direct.get(p.position_id)
+        v = o.valuation if o is not None else None
+        if v is None:
+            p.code, p.detail = (o.core_not_valued or (o.reason, o.detail)) if o else (
+                "base_mismatch", "строки нет в пересчёте")
+        elif r.get("pv_rub") is not None and abs(v.pv_rub - float(r["pv_rub"])) > BASE_TOLERANCE_RUB:
+            p.code = "base_mismatch"
+            p.detail = f"PV пересчёта {v.pv_rub:,.2f} против прогона {float(r['pv_rub']):,.2f}"
+        elif not (h := v.extra.get("horizon")) or h.get("date") != hdate.isoformat():
+            p.code, p.detail = "no_horizon", "ядро не дало горизонт по сделкам строки"
+        else:
+            p.code, p.method = None, "derivative"
+            p.rolldown = float(h["rolldown_rub"])
+            p.carry = float(h["carry_rub"]) + p.rolldown
+            p.received = float(h["received_rub"])
+
+
 def spread_rolls(ctx: EodContext, carries: Sequence[PositionCarry], hdate: date,
                  curves: Mapping[str, spread_curve.PeerCurve] | None = None,
                  grade_of: Callable[[Any], str | None] | None = None) -> dict[str, spread_curve.PeerCurve]:
@@ -254,6 +280,8 @@ def spread_rolls(ctx: EodContext, carries: Sequence[PositionCarry], hdate: date,
         curves = spread_curve.build_curves(spread_curve.peers(ctx.static.bonds, ctx.market.quote, grade_of, on))
     years = (hdate - on).days / spread_curve.YEAR_DAYS
     for c in carries:
+        if c.method == "derivative":
+            continue
         terms = ctx.static.bonds.get(c.secid) if c.secid else None
         quote = ctx.market.quote(terms) if terms is not None else None
         cs01 = (c.fact or {}).get("cs01")
@@ -304,14 +332,14 @@ def _rates(ks: str, table: Any, on: date, steps: Sequence[float], ms: Sequence[M
 
 
 def forward_funding(con: psycopg.Connection, run: Mapping[str, Any], ctx: EodContext,
-                    rows: Sequence[Mapping[str, Any]], hdate: date, rates: Any,
+                    rows: Sequence[Mapping[str, Any]], inputs: store.PositionInputs, hdate: date, rates: Any,
                     settings: funding_settings.FundingSettings | None = None) -> ForwardFunding:
     """Funding of the run's positions over (run date, ``hdate``] (see the module docstring); ``rates``: the period's
     ``RateIndexProvider`` (``HeldRates`` or ``KeyRatePath``); ``settings``: the funding settings (default: the current
     ones, ``funding_settings.load``). Never raises: an error is status ``failed``."""
     try:
         fs = settings if settings is not None else funding_settings.load()
-        return _forward_funding(con, run, ctx, rows, hdate, rates, fs)
+        return _forward_funding(con, run, ctx, rows, inputs, hdate, rates, fs)
     except Exception as e:  # noqa: BLE001 - the carry is shown without its funding, saying why
         text = f"{FR.STATUS_TEXT[FAILED]}: {type(e).__name__}: {e}"
         return ForwardFunding(FAILED, text, {r["position_id"]: {"state": PROBLEM, "amount": None, "source": "none",
@@ -319,7 +347,7 @@ def forward_funding(con: psycopg.Connection, run: Mapping[str, Any], ctx: EodCon
 
 
 def _forward_funding(con: psycopg.Connection, run: Mapping[str, Any], ctx: EodContext,
-                     rows: Sequence[Mapping[str, Any]], hdate: date, rates: Any,
+                     rows: Sequence[Mapping[str, Any]], inputs: store.PositionInputs, hdate: date, rates: Any,
                      fs: funding_settings.FundingSettings) -> ForwardFunding:
     on, known_at = run["business_date"], run.get("positions_known_at")
     period = F.AccrualPeriod(on, hdate)
@@ -347,7 +375,6 @@ def _forward_funding(con: psycopg.Connection, run: Mapping[str, Any], ctx: EodCo
              and pol.base_by_book_type.get(p.book_type) is F.FundingBase.MV_CLEAN}
     problems += [F.FundingProblem(F.LineKind.POS, pid, "НКД неизвестен, база — чистая MV") for pid in sorted(clean)]
     cur = [p for p in current if p.position_id not in clean]
-    inputs = store.positions_for(con, on, known_at=known_at)
     terms = {r["position_id"]: ctx.static.bonds.get(r["secid"]) for r in rows if r.get("secid")}
     lots = FR._lots(facts, inputs, {k: v for k, v in terms.items() if v is not None}, books, pol, problems)
     cash, _ = FR._cash(con, on, known_at, books, problems)
@@ -478,7 +505,9 @@ def assemble(run: Mapping[str, Any], hdate: date, ks: str, used: Sequence[tuple[
     for c in carries:
         f = funding.per_position.get(c.position_id) or {}
         fact = c.fact or {}
-        amount = f.get("amount") if ok else None
+        if c.method == "derivative" and f.get("state") != NOT_FUNDED:
+            f = {"state": NOT_FUNDED, "amount": 0.0, "source": "none", "reason": "сделка не фондируется по MV"}
+        amount = f.get("amount") if ok or c.method == "derivative" else None
         net = None if c.carry is None or amount is None else c.carry + amount
         ent, ccy, kind = entity_of.get(c.book_id), fact.get("ccy"), kind_of(c.fact) if c.fact else None
         dv01 = fact.get("dv01")
@@ -494,7 +523,7 @@ def assemble(run: Mapping[str, Any], hdate: date, ks: str, used: Sequence[tuple[
             in_ccy["net"] = None if in_ccy["carry"] is None else in_ccy["carry"] + f["amountCcy"]
         positions.append({"positionId": c.position_id, "bookId": c.book_id, "entity": ent, "secid": c.secid,
                           "ccy": ccy, "kind": kind, "quality": c.quality, "carry": c.carry, "coupon": c.coupon,
-                          "pull": c.pull, "rolldown": c.rolldown, "funding": amount, "net": net,
+                          "pull": c.pull, "rolldown": c.rolldown, "received": c.received, "funding": amount, "net": net,
                           "dv01": dv01, "cs01": cs01, "notionalRub": notional_rub, "fxRate": rate, "inCcy": in_ccy,
                           "fundingState": f.get("state") or NOT_CONFIGURED, "fundingSource": f.get("source") or "none",
                           "fundingRate": f.get("rateExpr"), "fundingRuleId": f.get("ruleId"),
@@ -509,12 +538,12 @@ def assemble(run: Mapping[str, Any], hdate: date, ks: str, used: Sequence[tuple[
                 _add(g, k, getattr(c, attr))
             _add(g, "dv01", dv01)
             _add(g, "cs01", cs01)
-            if amount is not None:
+            if ok and amount is not None:
                 _add(g, "funding" if c.carry is not None else "fundingNoCarry", amount)
                 g["nFunded"] += f.get("state") == FUNDED
                 if c.carry is not None:
                     _add(g, "netKnown", c.carry + amount)
-            else:
+            elif amount is None:
                 g["nFundingMissing"] += 1
                 g["nCoveredNoFunding"] += c.carry is not None
                 g["nNoCarryNoFunding"] += c.carry is None and ok
@@ -589,8 +618,13 @@ def _forward_carry(con: psycopg.Connection, snapshots: SnapshotDir, run: Mapping
                        " WHERE run_id = %s ORDER BY ord", (run["run_id"],)).fetchall()
     rows = [dict(zip(("position_id", "book_id", "secid", "quantity", "quality", "pv_rub", "fact"), r)) for r in rows]
     carries = bond_carry(ctx, rows, hdate)
-    curves = spread_rolls(ctx, carries, hdate) if spread == "curve" else {}
     on = run["business_date"]
+    inputs = store.positions_for(con, on, known_at=run.get("positions_known_at"))
+    if any(p.code == "not_a_bond" and p.secid is None for p in carries):
+        bp = pv1.plan(ctx, inputs, second_order=False, horizon=hdate,
+                      cds_curves={c.name_key: c for c in manual_cds.curves_on(con, on)})
+        derivative_carry(bp, rows, carries, hdate)
+    curves = spread_rolls(ctx, carries, hdate) if spread == "curve" else {}
     # the meetings of a year from the run date (or to the horizon when it is later), in order: step i is the i-th
     # meeting's; those after the horizon are listed (inHorizon false) and their steps do not apply
     year = max(hdate, add_months(on, MEETINGS_MONTHS))
@@ -600,19 +634,21 @@ def _forward_carry(con: psycopg.Connection, snapshots: SnapshotDir, run: Mapping
     ms = [m for m, _, inside in listed if inside]
     table = FR.fixing_table([ctx.market])
     rates = _rates(ks, table, on, [bp for _, bp, inside in listed if inside], ms)
-    funding = forward_funding(con, run, ctx, rows, hdate, rates, settings)
+    funding = forward_funding(con, run, ctx, rows, inputs, hdate, rates, settings)
     ks0 = table.rate("KEY_RATE", on)
     key_rate = [{"date": on.isoformat(), "keyRatePct": None if ks0 is None else round(ks0 * 100, 6)}]
     if isinstance(rates, KeyRatePath):
         key_rate += [{"date": d.isoformat(), "keyRatePct": round(k * 100, 6)} for d, k in rates.path]
-    notes = [("кэрри: ядро horizon_portfolio на рынке прогона; спред каждой бумаги откалиброван к цене прогона и "
-             "держится, кривые стоят (форварды кривой реализуются, roll-down — форма кривой сохраняется)"),
-             ("купон = полученные купоны + изменение НКД; pull = остальное изменение цены по форвардам при том же "
-             "спреде; " + ("кэрри = купон + pull + roll-down + spreadRoll (roll по кривой спредов)"
-                           if spread == "curve" else "кэрри = купон + pull + roll-down")),
+    notes = [("кэрри бумаг: ядро horizon_portfolio на рынке прогона. Спред откалиброван к цене прогона, "
+              "форварды кривой реализуются, при roll-down форма кривой сохраняется"),
+             ("у бумаг купон = полученные купоны + изменение НКД, pull = остальное изменение цены по форвардам "
+              "при том же спреде. " + ("Кэрри бумаг = купон + pull + roll-down + spreadRoll (roll по кривой спредов)"
+                                      if spread == "curve" else "Кэрри бумаг = купон + pull + roll-down")),
+             ("кэрри сделок = изменение стоимости к горизонту по форвардам ядра + roll-down. Курс держится "
+              "на уровне прогона. Выплаты по сделкам до горизонта, в том числе при погашении, учитываются "
+              "без дисконтирования и реинвестирования. Купон и pull применяются только к бумагам"),
              "купоны флоатеров — прогноз по кривой прогона; путь КС влияет только на фондирование",
-             ("без прогноза: оценки ниже точной, отчётные позиции, деривативы (кэрри свопов и РЕПО пока не "
-             "подключено)")]
+             "без прогноза: оценки ниже точной, отчётные позиции, сделки, по которым ядро не дало горизонт"]
     if any(c.method == "redeemed" for c in carries):
         notes.append("бумаги, погашаемые до горизонта (carryMethod redeemed): кэрри = полученные до горизонта купоны "
                      "и погашения (без реинвестирования) минус грязная стоимость на дату прогона; купон = полученные "

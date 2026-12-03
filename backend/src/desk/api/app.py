@@ -1039,7 +1039,7 @@ def create_app(store_url: str, static_dir: Path | None = None, app_dir: Path | N
                     if comp:  # sums stay null, not 0, while no position of the key has a PnL
                         t["n_pnl"] += 1
                         for k, x in {**{k: comp.get(k) for k in PNL_KEYS}, "total": _total(comp)}.items():
-                            if x is not None or k != "yield_move":
+                            if x is not None or k not in ("carry", "rolldown", "yield_move"):
                                 t[k] = (t[k] or 0.0) + (x or 0.0)
             return RunPnl(run_id=run_id, positions=out, totals={k: PnlSums(**v) for k, v in totals.items()})
 
@@ -1350,10 +1350,10 @@ def create_app(store_url: str, static_dir: Path | None = None, app_dir: Path | N
                                lambda: extras_body(con, run, write_summaries, series), JS, run=run)
 
     @app.get("/api/v1/concepts/carry", response_model=CarryOut,
-             description="The forward carry of a run to a horizon (TDM#66, ``scenario.carry``): per position core's "
-                         "horizon carry (coupon, pull, roll-down; the spread held, the curves static) and the funding "
-                         "of the period apart (TDM#168), net their sum; totals by book, entity, currency and kind. "
-                         "Funding not configured: null, not 0")
+             description="Forward carry on the run's market for bonds and derivatives, with position funding and "
+                         "net. Derivative carry uses core's trade horizon with spot held. Group totals are by book, "
+                         "entity, currency and kind. Unknown funding is null. Covered derivatives have zero "
+                         "position funding.")
     def concepts_carry(con: Con, request: Request,
                        run: int | None = Query(None, description="run_id; default: the run shown (as_of's, else the "
                                                "newest), as the concept pages"),

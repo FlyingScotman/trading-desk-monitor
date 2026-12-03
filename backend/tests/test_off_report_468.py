@@ -348,15 +348,18 @@ def test_pnl_continues_when_the_trade_moves_into_the_report(ctx0, prev0):
         o2.valuation.pv_rub - pbp2.direct["S1"].valuation.pv_rub + o2.pnl.received_rub)
 
 
-def test_a_trade_made_today_has_its_pv_as_pnl_of_the_day(ctx0, prev0):
+def test_a_trade_made_today_has_its_pv_as_pnl_of_the_day(ctx0, prev0, caplog):
     new = swap("N9", book_id="IRB", trade_date="2026-10-15")
-    bp, pbp = two_days(ctx0, prev0, new, [])
+    with caplog.at_level("INFO", logger=direct.__name__):
+        bp, pbp = two_days(ctx0, prev0, new, [])
     o = bp.direct["IRB|N9"]
     assert "IRB|N9" not in pbp.direct and o.no_pnl is None
     assert o.pnl.method == NEW_TRADE_METHOD == "desk-core-new-trade-v1"
     assert o.pnl.new_trades == o.pnl.total == pytest.approx(o.valuation.pv_rub)
+    assert o.pnl.carry == o.pnl.rolldown == 0.0
     assert o.pnl.explained == 0.0 and "новая сделка" in o.pnl.note
     assert o.pnl.as_tdm()["new_trades"] == o.pnl.new_trades
+    assert not any(r.name == direct.__name__ and r.message.startswith("деривативы ядра:") for r in caplog.records)
     # question 1, answer (b): no PnL, the reason says why
     direct.NEW_TRADE_PNL_FROM_PV = False
     try:

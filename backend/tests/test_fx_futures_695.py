@@ -689,13 +689,15 @@ def test_cross_future_keeps_both_nominal_legs(ctx):
 
 def test_variation_margin_uses_previous_signed_nominal_and_core_spot_delta(ctx):
     prev = replace(ctx, market=priced_market(ctx, "eod_final"))
+    day = ctx.business_date + timedelta(days=1)
     before = inputs(prev, future(amount_ccy=-2000.0, x_quantity=-2))
-    prior = positions.plan(prev, before, second_order=False).direct
+    prior = positions.plan(prev, before, horizon=day, second_order=False).direct
     old = prior["P0"].valuation
     market = market_with(ctx, lambda data: None)
-    market.business_date = ctx.business_date + timedelta(days=1)
+    market.business_date = day
     spot = replace(ctx.fx.spots["USD"], rub_per_unit=old.extra["fx_rates"]["USD"] + 0.5)
-    cur = replace(ctx, market=market, fx=replace(ctx.fx, spots={**ctx.fx.spots, "USD": spot}))
+    cur = replace(ctx, market=market, kbd=replace(ctx.kbd, trade_date=day),
+                  fx=replace(ctx.fx, spots={**ctx.fx.spots, "USD": spot}))
     after = inputs(cur, future(amount_ccy=-3000.0, x_quantity=-3))
     # Reuse core's valuation shape and feed new marks and spot for the PnL-only leg of the test.
     extra = {**old.extra, "futures": {**old.extra["futures"], "contracts": -3,
@@ -706,8 +708,10 @@ def test_variation_margin_uses_previous_signed_nominal_and_core_spot_delta(ctx):
     pnl = current["P0"].pnl
     assert pnl.method == FX_FUTURE_METHOD and pnl.total == -3000.0
     assert pnl.fx_gross == pytest.approx(old.fx_delta["USD"] * 0.5)
-    assert pnl.other == pytest.approx(pnl.total - pnl.fx_gross)
-    assert pnl.rates == pnl.carry == pnl.rolldown == 0 and pnl.explained == pytest.approx(pnl.total)
+    h = old.extra["horizon"]
+    assert (pnl.carry, pnl.rolldown) == (h["carry_rub"], h["rolldown_rub"])
+    assert pnl.other == pytest.approx(pnl.total - pnl.fx_gross - pnl.carry - pnl.rolldown)
+    assert pnl.rates == pytest.approx(0.0, abs=1e-8) and pnl.explained == pytest.approx(pnl.total)
     assert pnl.as_tdm()["fx_gross"] == pnl.fx_gross and pnl.extra()["total"] == pnl.total
     fact = direct_row(cur, "B1", "P0", current["P0"], after.extra["P0"], None)
     assert fact["extra"]["pnl"]["total"] == pnl.total
@@ -738,7 +742,8 @@ def test_cross_future_expires_with_its_existing_pnl_by_fx_rate(ctx):
     assert out.valuation.pv_rub == 0 and out.no_pnl is None and out.pnl.total == 2000
 
 
-def test_expiry_day_uses_the_final_mark_without_live_risk(ctx):
+@pytest.mark.parametrize("received_rub", [None, 50.0])
+def test_expiry_day_uses_the_final_mark_without_live_risk(ctx, received_rub):
     expiry = ctx.fx.spots["USD"].value_date
     assert expiry == ctx.business_date + timedelta(days=1)
     before = usd_future(ctx, last_del_date=expiry.isoformat(), last_trade_date=expiry.isoformat(),
@@ -748,6 +753,8 @@ def test_expiry_day_uses_the_final_mark_without_live_risk(ctx):
     prior = positions.plan(prev, inputs(prev, x), second_order=False).direct
     assert prior["P0"].core_not_valued is None
     assert prior["P0"].valuation.extra["futures"]["futures_price_rub_per_unit"] == 85.25
+    if received_rub is not None:
+        prior["P0"].valuation.extra["horizon"] = {"date": expiry.isoformat(), "received_rub": received_rub}
 
     def mutate(data):
         data["futures_prices"] = [{**before, "trade_date": expiry.isoformat(), "settle_rub_per_unit": "86.5"}]
@@ -761,7 +768,13 @@ def test_expiry_day_uses_the_final_mark_without_live_risk(ctx):
     out = current["P0"]
     assert out.valuation.pv_rub == 0 and not out.valuation.fx_delta
     assert out.pnl.total == 2000 * (86.5 - 85.25)
-    assert out.pnl.other == out.pnl.total and "после вычета FX-части" in out.pnl.other_reason["detail"]
+    assert out.pnl.other == out.pnl.total == out.pnl.explained
+    assert out.pnl.carry is None and out.pnl.rolldown is None
+    reason = out.pnl.other_reason["detail"]
+    if received_rub is None:
+        assert reason == "нет горизонта ядра на D"
+    else:
+        assert "экспирация фьючерса на дату прогона" in reason and "вариационная маржа" in reason
 
 
 def test_ocp_publishes_nominal_as_valued_and_scenario_uses_core_delta(ctx):

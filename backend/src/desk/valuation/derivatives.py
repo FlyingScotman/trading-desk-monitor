@@ -104,10 +104,10 @@ delta), ``basis01`` (``FXBASIS|<ccy>``, RUB per bp), ``fixings`` (fixed / pendin
   ``maturity_date``) is not valued (``repo_open``: its assumed end is an owner's decision), nor a RUSFAR one (no
   RUSFAR fixings in the run). The security is a reference only: the bond is its own position.
 
-**Flows and the last day** (TDM#466): ``extra.flows`` lists what the row's trades pay or settle in the next
-``FLOW_DAYS`` days, signed as received (+) or paid (-): a swap's and a REPO's payments are core's projection (the
-``received_rub`` of ``horizon_portfolio`` at each payment date, a difference of two horizons); an FX leg's amounts per
-currency are its terms' (``out_on``: the first date core no longer counts it). A flow of unknown amount (``amount``
+**Flows and the last day** (TDM#466): for a derivative valued by core from its terms, ``extra.flows`` lists what
+the trades pay or settle in the next ``FLOW_DAYS`` days, signed as received (+) or paid (-). Core projects swap,
+CCS and REPO payments from horizons on payment dates. For an FX leg the amounts per currency come from its terms
+(``out_on``: the first date core no longer counts it). A flow of unknown amount (``amount``
 None: an NDF's cash, a date core refused) stops the PnL only when it falls in the window. A coupon is core's projection
 on D-1: with a payment lag of a business day or more it rests wholly on the fixings and equals the coupon paid
 (core's ``_compounded_known``); a difference is possible only at lag 0 (a day of forward) or when a fixing is revised,
@@ -1466,7 +1466,7 @@ class _Acc:
     flows: list[dict[str, Any]] | None = field(default_factory=list)
     """``extra.flows`` of the row; None only in tests (flows not recorded: the PnL says so)."""
     horizon: dict[str, Any] | None = None
-    """``extra.horizon`` of a swap or REPO row valued for a later date (``_rates_horizon``); None: not asked or not read."""
+    """``extra.horizon`` of a derivative valued by core from its terms for a later date (``_horizons``)."""
 
     def add_risk(self, row: Any) -> None:
         self.pv += row.pv_rub
@@ -1620,8 +1620,8 @@ def value(ctx: Any, requests: list[Request], *, options: FxOptions, second_order
     """Value ``requests`` in one core call. Returns per position ID a valuation or why not (``NotValued``: the row then
     keeps its earlier rule), and the core result (None without an instrument). ``scenarios`` (core
     ``PortfolioScenario``) go to the core call; a position's core positions are ``<position_id>#<n>``.
-    ``horizon``: the next business date of the run the PnL goes to (``pnl.direct``): a row of swaps and REPOs also gets
-    ``extra.horizon``, core's carry and rolldown of its trades to that date (``_rates_horizon``)."""
+    ``horizon``: the next business date of the run the PnL goes to (``pnl.direct``). A derivative valued by core from
+    its terms also gets ``extra.horizon``, core's carry and rolldown of its trades to that date (``_horizons``)."""
     bd = ctx.business_date
     out: dict[str, BondValuation | NotValued] = {}
     if not requests:
@@ -1758,7 +1758,7 @@ def value(ctx: Any, requests: list[Request], *, options: FxOptions, second_order
                              curve_cache=ctx.cache)
     cache = ctx.cache
     _rates_flows(snap, policy, instruments, positions, pay_dates, owner, terms_of, flows, cache)
-    horizons = _rates_horizon(snap, policy, instruments, positions, owner, horizon, cache) \
+    horizons = _horizons(snap, policy, instruments, positions, owner, horizon, cache) \
         if horizon is not None and horizon > bd else {}
     acc: dict[str, _Acc] = defaultdict(_Acc)
     for rej in result.coverage.rejections:
@@ -1844,6 +1844,7 @@ def value(ctx: Any, requests: list[Request], *, options: FxOptions, second_order
                                                   snap)
         else:
             a.flows = flows[r.position_id]
+            a.horizon = horizons.get(r.position_id)
             out[r.position_id] = _valuation(ctx, r, a, notes[r.position_id], result)
     return out, result
 
@@ -2025,34 +2026,29 @@ def _rates_flows(snap: Any, policy: ValuationPolicy, instruments: list[Any], pos
                 add(iid, h, amount)
 
 
-def _rates_horizon(snap: Any, policy: ValuationPolicy, instruments: list[Any], positions: list[Position],
-                   owner: dict[str, Request], horizon: date, cache: ShockedCurveCache
-                   ) -> dict[str, dict[str, Any]]:
-    """Per position ID of a row of swaps and REPOs (every trade a RUB swap or REPO: a CCS or an FX trade in the row
-    leaves it out), core's horizon to ``horizon`` summed over its trades: ``{"date", "carry_rub", "rolldown_rub",
-    "received_rub", "projections"}`` (``projections`` lists the core IDs used by the floating legs). Core's
-    ``carry_rub`` is the PV at the horizon on today's curves read forward, plus the cash paid
-    up to it, less today's PV (``received_rub`` is that cash); ``rolldown_rub`` the further change on the curves rolled to
-    the horizon. ``pnl.direct`` splits the day's PnL of the D-1 row with them. A date core refuses is one call lost: its
-    row is then tried alone, and one that fails again has no horizon (its PnL keeps everything in ``other``, said),
-    never a wrong one."""
-    kinds = (SwapInstrument, RepoInstrument)
-    by_row: dict[str, list[Any]] = defaultdict(list)
+def _horizons(snap: Any, policy: ValuationPolicy, instruments: list[Any], positions: list[Position],
+              owner: dict[str, Request], horizon: date, cache: ShockedCurveCache) -> dict[str, dict[str, Any]]:
+    """Per position ID of a derivative valued by core from its terms, core's horizon summed over its trades:
+    ``{"date", "carry_rub", "rolldown_rub", "received_rub", "projections"}``. FX is held at today's spot.
+    ``carry_rub`` is the horizon PV on today's curves read forward, plus cash to the horizon, less today's PV.
+    ``rolldown_rub`` is the further change on the rolled curves. ``projections`` lists the floating legs' curve IDs.
+    If core refuses the batch, retry each row. A row needs horizon figures for every trade."""
+    rows: dict[str, list[Any]] = defaultdict(list)
     for i in instruments:
-        by_row[owner[i.instrument_id].position_id].append(i)
-    rows = {pid: ins for pid, ins in by_row.items() if all(isinstance(i, kinds) for i in ins)}
+        rows[owner[i.instrument_id].position_id].append(i)
     if not rows:
         return {}
     pos_of = {p.position_id: p for p in positions}
 
     def horizons(ins: list[Any]) -> dict[str, Any]:
         res = horizon_portfolio(snapshot=snap, instruments=ins, positions=[pos_of[i.instrument_id] for i in ins],
-                                policy=policy, horizon_date=horizon, curve_cache=cache)
-        return {row.position_id: row for row in (*res.swaps, *res.repos)}
+                                policy=policy, horizon_date=horizon, curve_cache=cache, fx_horizon="spot_held")
+        return {row.position_id: row for row in (*res.swaps, *res.repos, *res.xccy_swaps,
+                                                 *res.fx_forwards, *res.fx_crosses, *res.fx_futures)}
 
     caught = (CoreRejection, ValueError, LookupError, ArithmeticError)
     try:
-        got = horizons([i for ins in rows.values() for i in ins])
+        got = horizons(instruments)
     except caught:
         got = {}
         for ins in rows.values():
@@ -2419,6 +2415,7 @@ def _valuation(ctx: Any, r: Request, a: _Acc, notes: list[str], result: Any) -> 
         **({"basis01": basis} if basis else {}), **({"fixings": a.fixings} if a.fixings else {}),
         **({"reported_pv_rub": reported, "pv_diff_rub": a.pv - reported} if reported is not None else {}),
         "flows": a.flows,
+        **({"horizon": a.horizon} if a.horizon else {}),
     }
     if (f := r.future) is not None:
         extra["futures"] = f.prices_used()

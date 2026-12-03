@@ -644,7 +644,7 @@
     }
     p.funding = e.available === false || !d.pnl ? null : num(e.funding);  // null: не посчитано (не настроено, проблема)
     p.fundingInfo = ex.funding || null;
-    p.ratesCore = ratesCoreOf(ex, d);  // свопы и РЕПО ядра (#201), null — нет
+    p.ratesCore = ratesCoreOf(ex, d);  // сделки из extra.swaps / extra.repos для C02 (#201)
     p.pnlMtd = num(xp.pnlMtd); p.pnlYtd = num(xp.pnlYtd); p.pnlMtdParts = xp.pnlMtdParts || null;  // MTD по факторам (отчёт PnL за период, #568)
     p.spreadChgBp = num(xp.spreadChgBp);
     p.tradedToday = !!(xp.trade || d.newToday); p.tradeToday = xp.trade || null;

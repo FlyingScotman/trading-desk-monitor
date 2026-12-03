@@ -10,7 +10,7 @@ __version__ = "0.2.39"
 # buckets, coverage). A run records ``logic_version()`` in its lineage; the autopilot recomputes the latest positions
 # date once when its default run was made by another logic version; the backfill (desk.backfill, R23) recomputes the
 # older dates in the background.
-VALUATION_VERSION = 46  # 2: risk per curve (R8); 3: static display fields (R9 D1-D6, D8: names, coupons, issuers);
+VALUATION_VERSION = 47  # 2: risk per curve (R8); 3: static display fields (R9 D1-D6, D8: names, coupons, issuers);
 # 4: RUB bonds discounted on RUONIA OIS + Z-spread, flash PnL on the bond's own curves;
 # 5: a key-rate floater on a fallback rung books its projection on RUB KEY, the run log names missing rates inputs
 # 6: a bond's offer, its next 18 months of flows and the day's quote (G-spread, volume) in extra (concept pages)
@@ -114,6 +114,8 @@ VALUATION_VERSION = 46  # 2: risk per curve (R8); 3: static display fields (R9 D
 # 45: CNY RUSFAR and USD/EUR FX-implied curves for bond valuation, risk and Flash PnL (TDM#805).
 # 46: TOM of the last FX futures trading day (TDM#730), backward TOD/TOM anchor, FX_FUTURE_MIN_DAYS = 30,
 # and structured curve inputs in run lineage.
+# 47: daily carry and rolldown for core derivatives (FX forwards, crosses, CCS, FX futures) from the
+# spot-held core horizon. Unsplit rows publish null for both components.
 
 
 def logic_version() -> str:
