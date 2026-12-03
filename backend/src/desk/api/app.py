@@ -32,6 +32,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from psycopg.rows import dict_row
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from .. import __version__, lan
@@ -849,6 +850,7 @@ def create_app(store_url: str, static_dir: Path | None = None, app_dir: Path | N
     ``auth``: sign-in and roles (``desk.api.auth``); None: off, this computer only."""
     from ..acquisition import Acquisition
     from ..adapter_services import AdapterServices
+    from ..mailer.flash_delivery import FlashEmail
 
     services = AdapterServices(load_settings, store_url)  # its scheduler starts in ``serve`` (08 §2.2)
     acquisition = Acquisition(load_settings, store_url, background=services.holder)  # waits for it (TDM#673)
@@ -858,6 +860,7 @@ def create_app(store_url: str, static_dir: Path | None = None, app_dir: Path | N
         try:
             yield
         finally:
+            await run_in_threadpool(app.state.flash_email.stop)
             acquisition.close()
             app.state.adapter_services.close()
 
@@ -873,6 +876,7 @@ def create_app(store_url: str, static_dir: Path | None = None, app_dir: Path | N
     app.state.lan_probe = None  # desk.lan.probe_all once serve has started (the settings page's «Сеть»)
     app.state.body_cache = BodyCache()
     app.state.series_cache = SeriesCache()  # what the bodies take from the runs of earlier dates (TDM#736)
+    app.state.flash_email = FlashEmail(store_url, cache=app.state.series_cache)
     app.state.slow = SlowLog()  # the requests slower than DESK_SLOW_REQUEST_S (settings → Диагностика)
     app.state.warmer = None  # serve's warm thread: ``Warmer`` (the pages' bodies built when a run is published)
     app.state.run_cache = RunBodyCache()  # the per-run API's finished bodies (TDM#631)
@@ -1765,6 +1769,7 @@ def serve(store_url: str, host: str = "127.0.0.1", port: int = 8100, static_dir:
         autopilot.between_dates = app.state.adapter_services.take_in_history  # TDM#732: files of past dates, between its dates
         autopilot.start()
     app.state.adapter_services.start()  # the services' feeds in the background (08 §2.2; idle without the capability)
+    app.state.flash_email.start()
     # the desk.api logger logs every request with its request id, so no uvicorn access log
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, access_log=False, loop=server_loop(),
                                            ssl_certfile=str(tls[0]) if tls else None,
@@ -1818,6 +1823,8 @@ def serve(store_url: str, host: str = "127.0.0.1", port: int = 8100, static_dir:
         server.run(sockets=sockets)
     except KeyboardInterrupt:  # uvicorn raises the captured Ctrl+C again after its shutdown
         pass
+    finally:
+        app.state.flash_email.stop()
     if not server.started:
         sys.exit(3)  # as uvicorn.run: the port was taken or the app failed to start
     return restart if asked and restart is not None else 0

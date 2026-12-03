@@ -27,6 +27,8 @@ checkout keeps its old names ``.devdata/inbox`` and ``.devdata/desk_pg``.
                            current Windows user), see ``desk.marketdata.hub``
 * ``DESK_PROXY_USER``      proxy login (``DOMAIN\\user``); its password in ``DESK_PROXY_PASSWORD`` or
                            ``<home>/proxy_password`` (written by the settings page, never returned)
+* ``DESK_SMTP_PASSWORD``   Flash PnL SMTP password: process environment, env file, then ``<home>/smtp_password``.
+                           Read on demand by the mailer and never returned by the API
 * ``DESK_SNAPSHOT_CACHE``  verified ``<snapshot_id>.json.gz`` bundles (default ``<home>/snapshots``)
 * ``DESK_SNAPSHOT_DROP``   folder an operator fills by hand when the hub is unreachable (ADR-001)
 * ``DESK_STORE_URL``       desk store, a libpq URI ``postgresql://user:password@host:5432/desk``
@@ -142,6 +144,7 @@ from urllib.parse import urlsplit
 from . import fsretry, funding_settings
 from .inbox.runner import is_path_spec
 from .inbox.schema import parse_ccy_aliases, set_ccy_aliases
+from .mailer import flash_settings
 from .updater import adapter_store
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -246,7 +249,7 @@ JSON_KEYS: dict[str, tuple[str, str]] = {
 }
 PROXY_KEYS = {"https_proxy": "HTTPS_PROXY", "no_proxy": "NO_PROXY"}
 READ_ONLY_KEYS = ("hub_token", "hub_token_set", "proxy_password", "proxy_password_set", "github_token",
-                  "github_token_set", "home", "effective", "env_overrides", "error")
+                  "github_token_set", "smtp_password", "smtp_password_set", "home", "effective", "env_overrides", "error")
 _TRUE, _FALSE = ("1", "true", "yes", "on"), ("0", "false", "no", "off")
 
 
@@ -574,6 +577,7 @@ def check_settings_doc(doc: object) -> list[str]:
                 elif not isinstance(d.get("recursive"), (bool, type(None))):
                     errors.append(f"{key}[{i}]: recursive must be true or false")
     errors += funding_settings.check(doc.get(funding_settings.KEY))  # the funding settings (#237): an object
+    errors += flash_settings.check(doc.get("flash_email"))
     return errors
 
 

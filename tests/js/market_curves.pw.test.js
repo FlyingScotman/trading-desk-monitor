@@ -167,7 +167,7 @@ test('C09: произвольная дата управляет срезом, к
     await market.getByText('Отброшенные инструменты (1)').click();
     await market.getByText('DEMO-0', { exact: true }).waitFor();
     await pg.setViewportSize({ width: 390, height: 844 });
-    assert.equal(await pg.evaluate(() => document.documentElement.scrollWidth), 390);
+    await pg.waitForFunction(() => document.documentElement.scrollWidth <= window.innerWidth);
     assert.deepEqual(requests.filter(([p, vs]) => !p.endsWith('/slice') && vs === custom).map(r => r[2]), ['42']);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
