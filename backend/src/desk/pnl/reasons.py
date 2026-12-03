@@ -62,8 +62,9 @@ METHOD_TEXT = {
     "desk-fx-spot-v1": "по курсу: сумма × изменение курса",
     "desk-reported-v1": "по отчёту: разница отчётных стоимостей",
     "desk-fx-core-v1": "FX-сделка: изменение PV ядра, курсовая часть по FX-дельте",
-    "desk-fx-future-v1": "валютный фьючерс: вариационная маржа, курсовая часть по FX-дельте",
-    "desk-rates-core-v1": "своп, CDS или РЕПО ядром: кэрри и сдвиг кривой, ставки линейно по риску D-1",
+    "desk-fx-future-v1": "валютный фьючерс: вариационная маржа; кэрри — горизонт ядра, курсовая часть по FX-дельте",
+    "desk-rates-core-v1": "дериватив ядром (своп, РЕПО, CCS, FX, CDS): кэрри и roll-down — горизонт ядра при "
+                          "неизменном курсе, ставки линейно по риску D-1",
     "desk-core-new-trade-v1": "новая сделка: PnL от условий сделки (PV при заключении принят за 0)",
 }
 CORE_FX_METHOD = "desk-fx-core-v1"
@@ -104,7 +105,7 @@ OTHER_REASON_TEXT = {
     YIELD_RESIDUAL: "остаток переоценки по доходности",
     REPORTED_VALUE: "оценка по отчёту",
     FX_CORE_REST: "FX-сделка: прочие эффекты",
-    RATES_CORE_REST: "своп или РЕПО: остаток после ставок",
+    RATES_CORE_REST: "дериватив ядром: остаток после кэрри, FX и ставок",
     CDS_CORE_REST: "CDS: остаток после переоценки",
     FLASH_RESIDUAL: "остаток точного flash",
 }
@@ -127,10 +128,10 @@ the PnL of a row is (wholly or partly) in ``other`` or ``reported``; nothing is 
 - ``yield_stale_price``: the end quote is stale; reprice at the previous yield and keep the residual in ``other``;
 - ``yield_residual``: residual of the yield steps on unchanged flows, including solver and arithmetic precision;
 - ``reported_value``: the difference of the reported values (``desk-reported-v1``, trades of the day inside);
-- ``fx_core_rest``: an FX deal valued by core: what is not its FX delta (rates, points, time; ``desk-fx-core-v1``);
-- ``rates_core_rest``: a swap or REPO valued by core on both dates, whose PnL is split into carry, rolldown and rates
-  (``desk-rates-core-v1``): what these do not explain (the second order of the move, the day's fixing against the
-  forward, a curve whose risk is not linear here; ``detail`` says which);
+- ``fx_core_rest``: residual on a derivative without carry attribution. The detail explains why, including missing
+  spot or FX delta on a future when its variation margin stays entirely in the residual;
+- ``rates_core_rest``: a core-valued derivative's residual after carry, rolldown, FX and linear rates. The second
+  order, basis, fixings against forwards and risk with no matching curve move stay here (``detail`` says why);
 - ``flash_residual``: the rest of the exact flash (``detail``: the D-1 schedule changed, else the D price and accrued
   against the D-1 position on the D market)."""
 REASONS_SINCE = 23

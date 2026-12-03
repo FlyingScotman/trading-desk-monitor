@@ -31,18 +31,14 @@ positions valued at the report's figure. Each is flagged with its method (``reas
   cash row's. A cash-settled NDF's amount is not recorded: ``received_unknown``.
 
 - A matched FX future (``_fx_future``): variation margin on the D-1 signed nominal times the move in FORTS prices
-  per unit of currency. FX is D-1 core delta times the spot move; the rest stays in other as for other FX derivatives.
+  per unit of currency. FX is D-1 core delta times the spot move. The horizon uses zero received cash.
 
-- A swap or REPO valued by core on both dates, in RUB, whose D-1 row carries core's horizon to D (``extra.horizon``,
-  ``valuation.derivatives._rates_horizon``; ``dayrun`` asks for it) is split (``_rates_split``, method
-  ``desk-rates-core-v1``, FlyingScotman/trading-desk-monitor#804): ``carry`` and ``rolldown`` are core's carry and rolldown of its
-  trades to D (the carry holds the cash the trades paid in (D-1, D], at core's own projection, as ``received_rub``),
-  ``rates`` is the D-1 bucket DV01 per curve times the move in the bucket's units
-  (``FlashCurves.curve_move_bp``, shared with bond ``rates_linear``). ``other`` is the rest, with reason
-  ``rates_core_rest``: the second
-  order of the move, the day's fixing against the forward, the risk on a curve whose move is not read here (said in
-  the reason). Without that horizon (it could not be read, the cash of the flows differs from core's) the row is
-  as before: the whole change in ``other``, ``fx_core_rest``.
+- A derivative with core's horizon to D in its D-1 row (``extra.horizon``, ``valuation.derivatives._horizons``)
+  is split with FX held at the D-1 spot. ``carry`` includes the horizon's projected cash and ``rolldown`` is
+  the change from forward to rolled curves. ``rates`` is the D-1 bucket DV01 times the curve move in the risk's
+  units (``FlashCurves.curve_move_bp``). ``other`` includes the second order, basis, fixings against forwards and
+  risk with no matching curve move. When the horizon is missing or its cash differs from the flows, carry and
+  rolldown are null and ``other_reason`` explains why.
 
 - A derivative off the positions report (TDM#468) is the same row with the position id ``book|trade_id``. D-1 is found by
   that id, else by (book, the trades core valued in the row), so a trade that moved into the report or out of it keeps
@@ -62,6 +58,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import TYPE_CHECKING, Any
@@ -110,7 +107,7 @@ FORWARD_FLAG = "форвард: по дельте спота, без форва�
 
 @dataclass(frozen=True)
 class DirectPnl:
-    """PnL of a position valued without core, with the fields of ``FlashPnl`` that the run publishes."""
+    """Direct PnL, including core-valued derivatives, with the published fields of ``FlashPnl``."""
 
     method: str
     prev_date: date
@@ -121,8 +118,8 @@ class DirectPnl:
     fx_gross_cbr: float | None = None
     note: str = ""
     flag: str = ""
-    carry: float = 0.0
-    rolldown: float = 0.0
+    carry: float | None = 0.0
+    rolldown: float | None = 0.0
     rates: float = 0.0
     spread: float = 0.0
     identity_error: float = 0.0
@@ -142,15 +139,15 @@ class DirectPnl:
     assumption: dict[str, Any] | None = field(default=None, compare=False)
     """A PnL on an assumption instead of a missing one (``pnl.reasons.assumption``, TDM#576): ``extra.assumption``."""
     rates_linear_curves: dict[str, dict[str, float]] | None = field(default=None, compare=False)
-    """A swap or REPO split by ``_rates_split``: the terms of ``rates`` by published curve and bucket (D-1 DV01 x the move);
+    """A derivative split by ``_rates_split``: the terms of ``rates`` by published curve and bucket (D-1 DV01 x the move);
     ``extra.rates_linear_curves``, with ``extra.curve_moves_bp`` (``curve_moves_bp``) and ``extra.rates_linear``."""
     curve_moves_bp: dict[str, dict[str, float]] | None = field(default=None, compare=False)
 
     @property
     def explained(self) -> float:
-        return self.carry + self.rolldown + self.rates + self.spread + self.fx_gross + self.other
+        return (self.carry or 0.0) + (self.rolldown or 0.0) + self.rates + self.spread + self.fx_gross + self.other
 
-    def as_tdm(self) -> dict[str, float]:
+    def as_tdm(self) -> dict[str, float | None]:
         return {"carry": self.carry, "rolldown": self.rolldown, "rates": self.rates, "spread": self.spread,
                 "convexity": 0.0, "other": self.other,
                 "fx_gross": self.fx_gross, "fx_funding": self.fx_funding, "new_trades": self.new_trades,
@@ -317,25 +314,31 @@ def _received(prev: EodContext, ctx: EodContext, pv: Any, missing: list[str] | N
 log = logging.getLogger(__name__)
 
 RATES_CURVES = (RUONIA_CURVE, OFZ_CURVE, "RUB KEY")
-"""Published rates curves whose bucket moves are shared with the bond flash PnL."""
+"""Published RUB rates curves whose bucket moves are shared with bond flash PnL. Foreign curves use zero on both dates."""
 
 RECEIVED_TOL_RUB = 1.0
 """``_rates_split`` is taken only when core's cash to the horizon is the cash ``_received`` found in the flows, to this."""
+NO_HORIZON = "нет горизонта ядра на D"
+HORIZON_CASH = "деньги окна ядра"
+NO_CURVE_MOVES = "нет кривых для разложения"
+
+
+def _curve_units(ctx: EodContext) -> dict[str, str]:
+    units = getattr(ctx, "curve_units", None)
+    return units() if callable(units) else {}
 
 
 def _rates_split(prev: EodContext, ctx: EodContext, pv: Any, total: float, fx: float, received: float,
-                 memo: dict[str, Any], live: bool = True) -> dict[str, Any] | None:
-    """The carry, rolldown and rates of a swap or REPO valued by core in RUB (see the module docstring), the rest in
-    ``other``: ``{"carry", "rolldown", "rates", "other", "terms", "moves", "left_out"}``; None when the row has no
-    horizon of D (not asked, refused, a CCS or an FX row), its cash differs from the flows', or the curves of the two
-    dates cannot be read. ``memo`` keeps the curves of the two dates (built once for all the rows). ``live``: the row
-    has risk on D; a row whose trades all ended has no rates part (the market's move did not touch what was gone)."""
+                 memo: dict[str, Any], live: bool = True) -> tuple[dict[str, Any] | None, str | None]:
+    """A derivative's carry, rolldown, linear rates and residual, or a reason the split is unavailable.
+    A foreign curve's move is in zero-rate units and requires matching units on both dates.
+    ``memo`` keeps curves and units for both dates. ``live`` requires risk on D for the rates part."""
     h = pv.extra.get("horizon")
     cds = pv.extra.get("cds")
-    if not h or h.get("date") != ctx.business_date.isoformat() or (pv.fx_delta and not cds):
-        return None
+    if not h or h.get("date") != ctx.business_date.isoformat():
+        return None, NO_HORIZON
     if abs(h["received_rub"] - received) > RECEIVED_TOL_RUB:
-        return None
+        return None, f"{HORIZON_CASH} {h['received_rub']:,.0f} ≠ потоки {received:,.0f} ₽"
     if "curves" not in memo:
         try:
             memo["curves"] = FlashCurves.from_contexts(prev, ctx)
@@ -343,15 +346,24 @@ def _rates_split(prev: EodContext, ctx: EodContext, pv: Any, total: float, fx: f
             memo["curves"] = None
     curves = memo["curves"]
     if curves is None and not cds:
-        return None
+        return None, NO_CURVE_MOVES
+
+    def core_id(c: str) -> str | None:
+        if cds:
+            return pv.discount_curve_id
+        if c in RATES_CURVES:
+            return PUBLISHED_TO_CORE[c]
+        if "units" not in memo:
+            memo["units"] = _curve_units(prev), _curve_units(ctx)
+        u0, u1 = memo["units"]
+        return c if u0.get(c) == u1.get(c) == "zero" else None
+
     terms: dict[str, dict[str, float]] = {}
     moves: dict[str, dict[str, float]] = {}
     left_out: list[str] = []
     for c, bs in sorted((pv.curve_buckets or {}).items() if live else ()):
-        move = {}
-        if curves is not None and (cds or c in RATES_CURVES):
-            cid = pv.discount_curve_id if cds else PUBLISHED_TO_CORE[c]
-            move = curves.curve_move_bp(cid)
+        cid = core_id(c)
+        move = curves.curve_move_bp(cid) if curves is not None and cid else {}
         if keep := {b: x * move[b] for b, x in bs.items() if b in move}:
             terms[c], moves[c] = keep, {b: move[b] for b in keep}
         if any(x and b not in move for b, x in bs.items()):
@@ -359,7 +371,28 @@ def _rates_split(prev: EodContext, ctx: EodContext, pv: Any, total: float, fx: f
     rates = math.fsum(x for t in terms.values() for x in t.values())
     carry, roll = float(h["carry_rub"]), float(h["rolldown_rub"])
     return {"carry": carry, "rolldown": roll, "rates": rates, "other": total - fx - carry - roll - rates,
-            "terms": terms, "moves": moves, "left_out": left_out}
+            "terms": terms, "moves": moves, "left_out": left_out}, None
+
+
+def _derivative_split(prev: EodContext, ctx: EodContext, pv: Any, total: float, fx: float, received: float,
+                      memo: dict[str, Any], *, live: bool) -> tuple[dict[str, Any] | None, str | None]:
+    """Keep the PnL total if attribution fails and count each attempt without logging row data."""
+    counts = memo.setdefault("split_counts", Counter())
+    try:
+        split, why = _rates_split(prev, ctx, pv, total, fx, received, memo, live=live)
+    except Exception as e:  # noqa: BLE001 - a failed split leaves the PnL total intact
+        failed = type(e).__name__
+        if not counts["ошибка разложения"]:
+            log.warning("core derivative PnL split failed (%s): residual stays in other", failed)
+        counts["ошибка разложения"] += 1
+        return None, f"не удалось разложить кэрри и ставки ({failed})"
+    if split is not None:
+        counts["разложено"] += 1
+    elif why and why.startswith(HORIZON_CASH):
+        counts["деньги окна ≠ потоки"] += 1
+    else:
+        counts[why if why in (NO_HORIZON, NO_CURVE_MOVES) else "другая причина"] += 1
+    return split, why
 
 
 def _cds_spread_pnl(prev: dict[str, Any], cur: dict[str, Any]) -> tuple[float, list[str]]:
@@ -390,7 +423,7 @@ def _core_fx(prev: EodContext, ctx: EodContext, o: Outcome, p: Outcome | None, p
              memo: dict[str, Any] | None = None) -> DirectPnl:
     """A derivative valued by core on both dates: PV D minus PV D-1 plus the cash paid or settled in (D-1, D]
     (``_received``), of which the FX delta of D-1 (less the legs settled) per currency x the market rate move is
-    ``fx_gross`` (x the CBR move: ``fx_gross_cbr``), the rest (rates, points, time, the coupons) ``other``.
+    ``fx_gross`` (x the CBR move: ``fx_gross_cbr``). The horizon and curve moves explain carry, rolldown and rates.
     ``pv_now``: the PV of the trades on D where the row's valuation is not theirs (settled: 0)."""
     v = o.valuation
     assert v is not None
@@ -425,16 +458,8 @@ def _core_fx(prev: EodContext, ctx: EodContext, o: Outcome, p: Outcome | None, p
         note += "; spread = CS01 D-1 × изменение котировок C22 по совпадающим тенорам"
         if cds_notes:
             note += "; " + "; ".join(cds_notes)
-    failed = None
-    try:
-        split = _rates_split(prev, ctx, pv, total, fx, received, memo,
-                             live=pv_now is None and bool(getattr(v, "curve_buckets", None)))
-    except Exception as e:  # noqa: BLE001 - nice to have: the PnL itself as before (everything in other), never a failed run
-        split, failed = None, type(e).__name__
-        if not memo.get("warned"):  # once a run, the type only (the text of an error may carry what is not for the log)
-            memo["warned"] = True
-            log.warning("the split of a swap's or REPO's PnL into carry and rates failed (%s): such rows keep it all in "
-                        "other, reason fx_core_rest", failed)
+    split, why = _derivative_split(prev, ctx, pv, total, fx, received, memo,
+                                  live=pv_now is None and bool(getattr(v, "curve_buckets", None)))
     if split is not None:
         left = ("; the risk on " + ", ".join(split["left_out"]) + " has no move read here: in other") \
             if split["left_out"] else ""
@@ -447,22 +472,24 @@ def _core_fx(prev: EodContext, ctx: EodContext, o: Outcome, p: Outcome | None, p
                          fx_gross_cbr=cbr if delta else None, received_rub=received,
                          other_reason=other_reason(CDS_CORE_REST if cds else RATES_CORE_REST,
                                                    cds_rest if cds else
-                                                   "the second order of the move and the day's fixing against the forward" + left),
+                                                   "второй порядок, изменение пунктов и базиса, фиксинг дня против форварда"
+                                                   + left),
                          assumption=fx_assumed, rates_linear_curves=split["terms"] or None,
                          curve_moves_bp=split["moves"] or None,
-                         note=f"{note}; carry and rolldown: core's horizon to {ctx.business_date} of the D-1 trades "
-                              f"(the cash of the window is in the carry); rates = D-1 bucket DV01 x the curve's move{left}")
-    rest = "; ".join(["остаток после линейной переоценки по C22 и FX", *cds_notes]) if cds else (
-        "rates, points and time: not the FX delta")
+                         note=f"{note}; carry and rolldown: core's horizon to {ctx.business_date} of the D-1 trades, "
+                              f"FX at the D-1 spot (spot held); rates = D-1 bucket DV01 x the curve's move{left}")
+    rest = why or ""
+    if cds:
+        rest = "; ".join(s for s in ["остаток после линейной переоценки по C22 и FX", *cds_notes, why] if s)
     return DirectPnl(CORE_FX_METHOD, prev.business_date, ctx.business_date, total, fx_gross=fx, spread=spread,
-                     other=total - fx - spread,
+                     carry=None, rolldown=None, other=total - fx - spread,
                      fx_gross_cbr=cbr if delta else None, received_rub=received,
-                     other_reason=other_reason(CDS_CORE_REST if cds else FX_CORE_REST, rest
-                                               + (f"; the split into carry and rates failed ({failed})" if failed else "")),
+                     other_reason=other_reason(CDS_CORE_REST if cds else FX_CORE_REST, rest),
                      assumption=fx_assumed, note=note)
 
 
-def _fx_future(prev: EodContext, ctx: EodContext, o: Outcome, p: Outcome | None, x: dict[str, Any]) -> DirectPnl:
+def _fx_future(prev: EodContext, ctx: EodContext, o: Outcome, p: Outcome | None, x: dict[str, Any],
+               memo: dict[str, Any]) -> DirectPnl:
     """Variation margin on the previous day's position, with the FX component at core's spot."""
     v = o.valuation
     assert v is not None
@@ -506,29 +533,49 @@ def _fx_future(prev: EodContext, ctx: EodContext, o: Outcome, p: Outcome | None,
     fx_cbr = delta * (c1[0] - c0[0]) if delta is not None and c0 and c1 else None
     note = f"Вариационная маржа {prior['contract_id']} = номинал D-1 × ({price:g} − {price_before:g})"
     if delta is None or s0 is None or s1 is None:
-        return DirectPnl(FX_FUTURE_METHOD, prev.business_date, ctx.business_date, total, other=total,
+        memo["split_counts"]["нет спота или FX-дельты"] += 1
+        return DirectPnl(FX_FUTURE_METHOD, prev.business_date, ctx.business_date, total,
+                         carry=None, rolldown=None, other=total,
                          fx_gross_cbr=fx_cbr, note=note,
                          other_reason=other_reason(FX_CORE_REST, "нет спот-курса или FX-дельты для выделения FX-части"))
     fx = delta * (s1 - s0)
+    note = f"{note}. FX = дельта D-1 × ({s1:g} − {s0:g})"
+    split, why = _derivative_split(prev, ctx, pv, total, fx, 0.0, memo,
+                                  live=bool(getattr(v, "curve_buckets", None)))
+    if split is not None:
+        rest = "базис фьючерса к модели и второй порядок"
+        if split["left_out"]:
+            rest += "; нет движения кривой ставок: " + ", ".join(split["left_out"])
+        return DirectPnl(FX_FUTURE_METHOD, prev.business_date, ctx.business_date, total, fx_gross=fx,
+                         carry=split["carry"], rolldown=split["rolldown"], rates=split["rates"], other=split["other"],
+                         fx_gross_cbr=fx_cbr, rates_linear_curves=split["terms"] or None,
+                         curve_moves_bp=split["moves"] or None, other_reason=other_reason(RATES_CORE_REST, rest),
+                         note=f"{note}; кэрри и roll-down — горизонт ядра (базис держится)")
+    if why and why.startswith(HORIZON_CASH):
+        stage = "экспирация" if expiry == ctx.business_date else "расчёт"
+        why = (f"{stage} фьючерса на дату прогона: горизонт ядра содержит денежный поток, "
+               "а дневной PnL — вариационная маржа")
     return DirectPnl(FX_FUTURE_METHOD, prev.business_date, ctx.business_date, total, fx_gross=fx, other=total - fx,
-                     fx_gross_cbr=fx_cbr, note=f"{note}. FX = дельта D-1 × ({s1:g} − {s0:g})",
-                     other_reason=other_reason(FX_CORE_REST, "изменение цены фьючерса после вычета FX-части"))
+                     carry=None, rolldown=None, fx_gross_cbr=fx_cbr, note=note,
+                     other_reason=other_reason(FX_CORE_REST, why or ""))
 
 
 def _pv_carried(prev: EodContext, ctx: EodContext, code: str, detail: str) -> DirectPnl:
     """A derivative with no PV of D-1 from its terms: the PV of D stands for it, PnL 0 (TDM#576); ``code`` and ``detail``
     are what ``NoPnl`` said before."""
-    return DirectPnl(CORE_FX_METHOD, prev.business_date, ctx.business_date, 0.0, received_rub=0.0,
+    return DirectPnl(CORE_FX_METHOD, prev.business_date, ctx.business_date, 0.0,
+                     carry=None, rolldown=None, received_rub=0.0,
                      other_reason=other_reason(NO_TERMS, f"{code}: {detail}"),
                      note=f"{detail}: the PV of {ctx.business_date} is taken for it, PnL 0",
                      assumption=assumption("start_pv_missing"))
 
 
-def _settled_cash(prev: EodContext, ctx: EodContext, o: Outcome, p: Outcome | None, x: dict[str, Any]) -> DirectPnl:
+def _settled_cash(prev: EodContext, ctx: EodContext, o: Outcome, p: Outcome | None, x: dict[str, Any],
+                  memo: dict[str, Any] | None = None) -> DirectPnl:
     """An FX row whose trades have all settled and which keeps the rule of cash (PV = amount x rate, FX delta = the
     amount; ``derivatives._settled_row`` leaves it): the trades' PnL (PV 0 on D, the legs' flows) and, beside it, the
     cash's own FX move (``_fx_row``), so the cash is not counted twice (the flows are at the D-1 rate)."""
-    t = _core_fx(prev, ctx, o, p, pv_now=0.0)
+    t = _core_fx(prev, ctx, o, p, pv_now=0.0, memo=memo)
     c = _fx_row(prev, ctx, o, x)
     return replace(t, total=t.total + c.total, fx_gross=t.fx_gross + c.fx_gross,
                    fx_gross_cbr=None if (t.fx_gross_cbr is None and t.fx_gross) or (c.fx_gross_cbr is None and c.fx_gross)
@@ -575,7 +622,8 @@ def attach(prev: EodContext, ctx: EodContext, direct: dict[str, Outcome], inputs
     ``prev_inputs``: those inputs, to find a derivative of D-1 by its trades when its position id changed (TDM#468).
     A derivative made after D-1 gets the PnL of a new trade (``_new_trade``)."""
     book = {pid: b for pid, b, _, _ in inputs.rows}
-    memo: dict[str, Any] = {}  # the curves of the two dates, built once for the rows that need them (``_rates_split``)
+    counts: Counter[str] = Counter()
+    memo: dict[str, Any] = {"split_counts": counts}  # shared curves and units for both dates
     prev_book = {pid: b for pid, b, _, _ in prev_inputs.rows} if prev_inputs is not None else {}
     by_trades: dict[tuple[str, frozenset[str]], list[Outcome]] = {}
     for ppid, po in prev_direct.items():
@@ -606,7 +654,7 @@ def attach(prev: EodContext, ctx: EodContext, direct: dict[str, Outcome], inputs
             if ("fx_future" in ((v.extra.get("core") or {}).get("product") or "")
                     or future and (rouble_future(x) or (v.extra.get("fx_future_state") == "expired"
                                                       and v.horizon_date <= prev.business_date))):
-                o.pnl = _fx_future(prev, ctx, o, prev_direct.get(pid), x)  # type: ignore[assignment]
+                o.pnl = _fx_future(prev, ctx, o, prev_direct.get(pid), x, memo)  # type: ignore[assignment]
             elif v.extra.get("core"):  # a derivative valued by core from its terms (valuation.derivatives)
                 pp = prev_direct.get(pid)
                 if not _is_core(pp):  # the same trades under another position id on D-1 (off the report <-> in it)
@@ -622,6 +670,7 @@ def attach(prev: EodContext, ctx: EodContext, direct: dict[str, Outcome], inputs
                     if (nt := _new_trade(prev, ctx, o, dates)) is not None:
                         o.pnl = nt  # type: ignore[assignment]
                         continue
+                    counts["нет оценки ядра на D-1"] += 1
                     if x.get("off_report"):
                         o.pnl = _pv_carried(prev, ctx, "no_prev_terms",  # type: ignore[assignment]
                                             f"no terms of the trade on {prev.business_date}")
@@ -630,7 +679,7 @@ def attach(prev: EodContext, ctx: EodContext, direct: dict[str, Outcome], inputs
             elif (kind == "fx" and (o.core_not_valued or ("",))[0] == "settled"
                   and (pp := prev_direct.get(pid)) is not None and pp.valuation is not None
                   and pp.valuation.extra.get("core")):  # the legs settled, the row is cash (TDM#466)
-                o.pnl = _settled_cash(prev, ctx, o, pp, x)  # type: ignore[assignment]
+                o.pnl = _settled_cash(prev, ctx, o, pp, x, memo)  # type: ignore[assignment]
             elif v.quality == "reported_value":
                 o.pnl = _reported(prev, ctx, o, prev_direct.get(pid),  # type: ignore[assignment]
                                   vd if vd is not None and vd <= prev.business_date else None,
@@ -641,3 +690,7 @@ def attach(prev: EodContext, ctx: EodContext, direct: dict[str, Outcome], inputs
                 raise NoPnl("valued_without_core", f"{v.quality}: no day-over-day PnL")
         except NoPnl as e:
             o.no_pnl = e
+    split = counts.pop("разложено", 0)
+    if total := split + sum(counts.values()):
+        log.info("деривативы ядра: разложено %d из %d; без разложения: %s", split, total,
+                 ", ".join(f"{reason} {n}" for reason, n in sorted(counts.items())) or "0")

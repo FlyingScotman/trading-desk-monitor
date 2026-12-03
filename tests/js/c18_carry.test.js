@@ -38,6 +38,17 @@ test('scales daily amounts by calendar days and preserves missing amounts', () =
   assert.equal(C.money(undefined, 'day'), null);
 });
 
+test('FX deals use absolute notional and net excludes missing carry with zero funding', () => {
+  const deal = position({ group: 'DER', mv: 5, notionalRub: -200000, fundingDay: 0, cpn: null });
+  const [split, unsplit] = C.rows([deal, { ...deal, carryDay: null }]);
+  assert.equal(split.relativeBase, 200000);
+  near(split.netBp / 100, split.carryDay * 365 * 100 / 200000);
+  assert.equal(unsplit.netBp, null);
+  const summary = C.summarize([split, unsplit]);
+  assert.equal(summary.net, split.carryDay);
+  assert.deepEqual(summary.noCarry, [unsplit]);
+});
+
 test('net spreads use complete MV only and funding rate weights signed positions by absolute exposure', () => {
   const list = C.rows([
     position({ mv: -200000, carryDay: -20, fundingDay: 50, fundRate: 10, ytm: 3 }),

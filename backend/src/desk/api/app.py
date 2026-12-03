@@ -1035,7 +1035,7 @@ def create_app(store_url: str, static_dir: Path | None = None, app_dir: Path | N
                     if comp:  # sums stay null, not 0, while no position of the key has a PnL
                         t["n_pnl"] += 1
                         for k, x in {**{k: comp.get(k) for k in PNL_KEYS}, "total": _total(comp)}.items():
-                            if x is not None or k != "yield_move":
+                            if x is not None or k not in ("carry", "rolldown", "yield_move"):
                                 t[k] = (t[k] or 0.0) + (x or 0.0)
             return RunPnl(run_id=run_id, positions=out, totals={k: PnlSums(**v) for k, v in totals.items()})
 

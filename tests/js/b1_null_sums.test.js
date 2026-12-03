@@ -85,6 +85,21 @@ t('сегодня без истории: нетто в сумме за прог�
   assert.deepStrictEqual(plain(M.hist.accrualDays), [3]);
 });
 
+t('C18 и C02: FX с разложением остаётся вне панели свопов, без кэрри показывается прочерк', () => {
+  const { M, K } = load({ real: true, mutate: D => {
+    D.positions = D.positions.slice(0, 2).map((p, i) => ({
+      ...p, assetClass: 'fx', instrType: 'FX', extra: {},
+      pnl: { available: true, method: i ? 'desk-rates-core-v1' : 'desk-fx-core-v1',
+        carry: i ? 120 : null, rolldown: i ? -20 : null, funding: 0 },
+    }));
+  } });
+  const [unsplit, split] = M.positions;
+  assert.strictEqual(unsplit.carryDay, null);
+  assert.strictEqual(K.f.k(unsplit.carryDay), '—');
+  assert.ok(split.carryDay > 0);
+  assert.strictEqual(K.ratesCoreModel(M.positions).core.length, 0);
+});
+
 t('HUD: нетто и кэрри без фондирования объясняют сумму компонентов (прогон и демо)', () => {
   for (const real of [true, false]) {
     const { M, K } = load({ real }), box = el();

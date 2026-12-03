@@ -3340,7 +3340,7 @@
   } catch (e) { }
 
   // ---------- свопы и РЕПО, оценённые ядром (#201): панель C02 ----------
-  // данные: p.ratesCore (extra.swaps / extra.repos / extra.index_fixings, lib/real.js), M.indexFixings (фиксинги прогона),
+  // строки панели берутся из extra.swaps / extra.repos (p.ratesCore в lib/real.js); фиксинги прогона — M.indexFixings,
   // M.derivParallel() — параллельный отчёт /api/v1/runs/{id}/derivatives (ядро и отчёт по позициям, допуск, причины;
   // state 'unavailable' — сервер не ответил, 'not_computed' — прогон до блока).
   // Суммы ядра и отчёта — в рублях прогона, на экране — в валюте отчёта (как все суммы страниц); риск — p.dv01ByCurve.

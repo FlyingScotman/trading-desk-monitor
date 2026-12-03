@@ -165,7 +165,7 @@ def test_an_error_in_the_split_falls_back_to_the_old_split_says_so_and_the_run_g
         o, _ = day(flat, ctx, swap("S1"), "S1")
     reason = o.pnl.extra()["other_reason"]
     assert o.no_pnl is None and o.pnl.method != RATES_CORE_METHOD and reason["code"] == "fx_core_rest"
-    assert "the split into carry and rates failed (RuntimeError)" in reason["detail"] and "secret" not in reason["detail"]
+    assert reason["detail"] == "не удалось разложить кэрри и ставки (RuntimeError)"
     warned = [r for r in caplog.records if r.levelname == "WARNING" and "failed (RuntimeError)" in r.getMessage()]
     assert len(warned) == 1 and "secret" not in warned[0].getMessage()
 
@@ -185,8 +185,10 @@ def test_without_the_horizon_the_row_keeps_everything_in_other(ctx, moved):
     ``other``, said as ``fx_core_rest``."""
     o, _ = day(moved, ctx, swap("S1"), "S1", horizon=False)
     pnl = o.pnl
-    assert pnl.method != RATES_CORE_METHOD and pnl.carry == pnl.rates == pnl.rolldown == 0.0
+    assert pnl.method != RATES_CORE_METHOD and pnl.carry is None and pnl.rolldown is None
+    assert pnl.rates == 0.0
     assert pnl.other == pytest.approx(pnl.total) and pnl.extra()["other_reason"]["code"] == "fx_core_rest"
+    assert "нет горизонта ядра на D" in pnl.extra()["other_reason"]["detail"]
 
 
 def test_a_horizon_whose_cash_is_not_the_flows_is_not_used(ctx, flat):
@@ -219,16 +221,19 @@ def test_a_repo_is_split_too(ctx, flat):
     assert pnl.explained == pytest.approx(pnl.total)
 
 
-def test_an_fx_row_keeps_the_old_split(ctx, flat):
-    """A row with an FX delta is not a swap or REPO: it has no horizon and keeps ``fx_core_rest``."""
+def test_an_fx_row_uses_the_core_split(ctx, flat):
+    """An FX swap with both legs after D has carry from both legs."""
     from test_deriv_pnl_flows_466 import fx_leg
     terms = [fx_leg("F1", "near", "buy", 1_000_000, 12_500_000, "2026-10-20"),
              fx_leg("F1", "far", "sell", 1_000_000, 12_600_000, "2027-01-20")]
     o, p = day(flat, ctx, terms, "F1")
-    assert "horizon" not in p.valuation.extra and o.pnl.method != RATES_CORE_METHOD
-    assert o.pnl.carry == 0.0 and o.pnl.extra()["other_reason"]["code"] == "fx_core_rest"
+    assert p.valuation.fx_delta and o.pnl.method == RATES_CORE_METHOD
+    h = p.valuation.extra["horizon"]
+    assert (o.pnl.carry, o.pnl.rolldown) == (h["carry_rub"], h["rolldown_rub"])
+    assert o.pnl.extra()["other_reason"]["code"] == RATES_CORE_REST
+    assert o.pnl.explained == pytest.approx(o.pnl.total)
 
 
 def test_the_valuation_version_says_the_numbers_changed():
     from desk import VALUATION_VERSION
-    assert VALUATION_VERSION >= 39  # the split came with 39; a later version keeps it
+    assert VALUATION_VERSION == 47  # carry and rolldown for all core derivatives
